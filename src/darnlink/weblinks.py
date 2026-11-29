@@ -19,7 +19,9 @@ here. No new dependencies: `urllib` (stdlib). The fetcher is injected so tests n
 from __future__ import annotations
 
 import http.client
+import json
 import os
+import posixpath
 import re
 import time
 import urllib.error
@@ -33,6 +35,8 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .frontmatter_index import read_frontmatter_uuid
 from .paths import DIR_ANCHOR, names_md, resolved
+from .typed_anchors import DATA_MAX_BYTES, TypedAnchors, _Schemas, anchors_of_text
+from .yaml_refs import TypeRecognizer
 from .links import (Span, scan_links, _in_spans, code_spans, ignored_spans,
                     mermaid_click_destinations)
 
@@ -991,6 +995,14 @@ def _classify(link: WebLink, gu: Optional[GithubUrl], status: int, dest_uuid: Op
                           "destination reachable; inside a diagram, so never anchored — a diagram "
                           "comments with %% and the anchor is an HTML comment, which would render "
                           "as a node")
+    if dest_fm_status == DEST_SCHEMA_UNREADABLE and dest_uuid is None:
+        # Feature 022 (FR-006): the destination names a schema of its own repository that could not be
+        # fetched, read, or that declares no darnlink type. Its anchor is unknown, not absent: calling an
+        # anchored link `web_mismatch` here would be a false break, and anchoring a plain one impossible.
+        return WebFinding("web_unverifiable", f, link.href,
+                          "destination names a schema in its repository that could not be read, or that "
+                          "declares no darnlink type — its anchor cannot be read, so the link is neither "
+                          "anchored nor called stale")
     if link.uuid is None:
         # plain web link -> anchor it if the destination has a uuid
         if dest_uuid:
@@ -1021,6 +1033,88 @@ def _classify(link: WebLink, gu: Optional[GithubUrl], status: int, dest_uuid: Op
         return WebFinding("web_ok", f, link.href, "anchored uuid matches destination")
     return WebFinding("web_mismatch", f, link.href,
                       f"anchored uuid {link.uuid} != destination uuid {dest_uuid}")
+
+
+#: Feature 022. `dest_fm_status` of a destination that names a schema whose anchor could not be read.
+DEST_SCHEMA_UNREADABLE = "schema-unreadable"
+
+
+def _schema_reading(gu: GithubUrl, base: str) -> Optional[GithubUrl]:
+    """The URL of the schema a destination names by `base` (the path part of its modeline or `$schema`): relative
+    to the destination, in the same repository and ref, so it is fetched like the link. None when the path is
+    absolute or leaves the repository: no remote file corresponds to it."""
+    if not base or base.startswith("/"):
+        return None
+    joined = posixpath.normpath(posixpath.join(posixpath.dirname(gu.path),
+                                               urllib.parse.quote(base, safe="/")))
+    if joined in (".", "") or joined == ".." or joined.startswith("../") or joined.startswith("/"):
+        return None
+    return replace(gu, path=joined)
+
+
+class _RemoteSchemas:
+    """The schemas destinations name, fetched once per URL for the run with the link's fetcher and token, and
+    judged by the local rules (`typed_anchors._Schemas`)."""
+
+    def __init__(self, fetcher: "Fetcher") -> None:
+        self._fetcher = fetcher
+        self._texts: Dict[Tuple[GithubUrl, Optional[str]], object] = {}
+        self._schemas: Dict[Optional[str], _Schemas] = {}
+
+    def lookup(self, gu: GithubUrl, token: Optional[str]):
+        """The `schema_for` of `anchors_of_text` for the destination `gu`."""
+        schemas = self._schemas.get(token)
+        if schemas is None:
+            def read(loc):
+                return self._read(loc, token)
+
+            def recognizer(loc):
+                return TypeRecognizer(load=lambda base: self._read(_schema_reading(loc, base), token))
+
+            schemas = self._schemas[token] = _Schemas(read=read, recognizer=recognizer)
+        return lambda base: schemas.get(_schema_reading(gu, base))
+
+    def _read(self, loc: Optional[GithubUrl], token: Optional[str]) -> object:
+        if loc is None:
+            return None
+        if (loc, token) not in self._texts:
+            status, text = self._fetcher(loc, token)
+            loaded = None
+            if status == 200 and text is not None and len(text.encode("utf-8")) <= DATA_MAX_BYTES:
+                try:
+                    loaded = json.loads(text.lstrip("\ufeff"))
+                except ValueError:
+                    loaded = None
+            self._texts[(loc, token)] = loaded
+        return self._texts[(loc, token)]
+
+
+def _destination_anchors(gu: GithubUrl, text: str, token: Optional[str],
+                         schemas: _RemoteSchemas) -> Tuple[Optional[str], List[str]]:
+    """(status, uuids) of a fetched destination: its whole-file anchors (element pointer `''`), read with the
+    rules of a local target (feature 022). A `.md` is read from its frontmatter, as before. Any other file is
+    asked first what `anchors_of_text` finds — a `#---` block, a YAML modeline or a JSON `$schema` naming a
+    schema of its repository — and, when it finds no anchor and no schema problem, read from its frontmatter as
+    before (a folder link reads its README this way)."""
+    text = text.lstrip("\ufeff")
+    if names_md(gu.path):
+        status, uuid = read_frontmatter_uuid(text)
+        return status, [uuid] if uuid else []
+    found = TypedAnchors()
+    key = gu.path
+    try:
+        anchors_of_text(key, PurePosixPath(unquote(gu.path)).name.lower(), text,
+                        size=lambda: len(text.encode("utf-8")), read_all=lambda: text,
+                        schema_for=schemas.lookup(gu, token), rel=gu.path, found=found)
+    except Exception:
+        return DEST_SCHEMA_UNREADABLE, []   # a hostile file: locally reported unreadable, never a verdict here
+    uuids = [u for element, u in found.anchors.get(key, []) if element == ""]
+    if uuids:
+        return "valid", uuids
+    if key in found.schema_problems:
+        return DEST_SCHEMA_UNREADABLE, []
+    status, uuid = read_frontmatter_uuid(text)
+    return status, [uuid] if uuid else []
 
 
 def check_web_links_online(
@@ -1057,6 +1151,8 @@ def check_web_links_online(
     if excludes is None:
         excludes = DEFAULT_EXCLUDES
     cache: Dict[str, Tuple[int, Optional[str]]] = {}  # href -> (status, text)
+    anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}  # href -> what `_destination_anchors` read
+    schemas = _RemoteSchemas(fetcher)
     findings: List[WebFinding] = []
     edits: Dict[Path, str] = {}
 
@@ -1094,8 +1190,15 @@ def check_web_links_online(
             # it: the decode fixes the wire, this fixes the TEXT, whatever produced it. A BOM in front
             # of the `---` hides the frontmatter, and 016 turns that from an unhelpful
             # `web_unverifiable` into an exit 4 telling you to add a uuid the file already has.
-            dest_fm_status, dest_uuid = (read_frontmatter_uuid(text.lstrip("\ufeff"))
-                                         if (status == 200 and text is not None) else (None, None))
+            # Feature 022: the destination's whole-file anchors, by the rules of a local target.
+            if status == 200 and text is not None:
+                if link.href not in anchors:
+                    anchors[link.href] = _destination_anchors(gu, text, link_token, schemas)
+                dest_fm_status, uuids = anchors[link.href]
+                # A file may declare two whole-file anchors (a typed field and its `#---` block): either one is it.
+                dest_uuid = link.uuid if link.uuid in uuids else (uuids[0] if uuids else None)
+            else:
+                dest_fm_status, dest_uuid = None, None
             fnd = _classify(link, gu, status, dest_uuid, have_token, f, owners, dest_fm_status, filtered,
                             own=own, own_verifiable=own_verifiable)
             findings.append(fnd)

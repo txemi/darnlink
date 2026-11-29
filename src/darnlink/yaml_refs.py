@@ -42,13 +42,14 @@ Known limits: a `$ref` to another file (other than the reference type itself), `
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import unquote
 
 from .frontmatter_index import DEFAULT_EXCLUDES, build_index, dir_excluded
@@ -116,16 +117,26 @@ def modeline_schema(path: Path) -> Optional[str]:
     try:
         # errors="replace": a file that is not UTF-8 still shows its modeline, and is then reported as unreadable
         with path.open(encoding="utf-8-sig", errors="replace") as fh:
-            for n, line in enumerate(fh):
-                if n == 0 and line.rstrip("\r\n") == "---":
-                    continue
-                if not line.startswith("#"):
-                    break
-                m = _MODELINE.match(line)
-                if m:
-                    return m.group(1)
+            return _modeline_in(fh)
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def modeline_schema_text(text: str) -> Optional[str]:
+    """`modeline_schema` of a text already read: its leading part is enough (feature 022: the same rule for a file
+    on disk and for one fetched by `web-check`). Line ends are read as the file reader reads them."""
+    return _modeline_in(io.StringIO(text.lstrip("\ufeff"), newline=None))
+
+
+def _modeline_in(lines: Iterable[str]) -> Optional[str]:
+    for n, line in enumerate(lines):
+        if n == 0 and line.rstrip("\r\n") == "---":
+            continue
+        if not line.startswith("#"):
+            break
+        m = _MODELINE.match(line)
+        if m:
+            return m.group(1)
     return None
 
 
@@ -143,11 +154,16 @@ class TypeRecognizer:
     `DarnlinkRef` keeps the name match of `is_ref_type`. `DarnlinkAnchor` is recognised only by identity: a `$ref`
     whose fragment is `/$defs/DarnlinkAnchor` and whose base is the published `$id`, a local file whose own `$id` is
     that one (a pinned copy), or empty (the same document). Its name alone is not enough, and neither is its
-    pattern: every lowercase uuid has the same pattern, and most uuids in data are foreign keys, not identities."""
+    pattern: every lowercase uuid has the same pattern, and most uuids in data are foreign keys, not identities.
 
-    def __init__(self, schema_path: Optional[Path] = None):
+    A local file is read beside `schema_path`. With `load`, it is asked for instead, by the base as written
+    (`web-check` reads a remote schema's pinned copy from the same repository and ref, feature 022); it returns the
+    parsed file, or None."""
+
+    def __init__(self, schema_path: Optional[Path] = None, load: Optional[Callable[[str], object]] = None):
         self._dir = schema_path.parent if schema_path is not None else None
-        self._ids: Dict[Path, bool] = {}
+        self._load = load
+        self._ids: Dict[object, bool] = {}
 
     def kind(self, ref: object) -> Optional[str]:
         if not isinstance(ref, str):
@@ -162,21 +178,24 @@ class TypeRecognizer:
     def _names_the_types(self, base: str) -> bool:
         if TYPES_ID.fullmatch(base):
             return True
-        if self._dir is None or base.startswith(("http://", "https://")):
+        if (self._dir is None and self._load is None) or base.startswith(("http://", "https://")):
             return False
         if "\0" in base:
             # A NUL names no file. `resolve()` raises on it on Linux and not on Windows with 3.13 (where
             # `read_text` then fails and this said False): refused first, it says False everywhere.
             return False
-        path = (self._dir / base).resolve()
-        if path not in self._ids:
-            try:
-                loaded = json.loads(path.read_text(encoding="utf-8-sig"))
-            except (OSError, ValueError):
-                loaded = None
-            self._ids[path] = isinstance(loaded, dict) and isinstance(loaded.get("$id"), str) \
+        key = base if self._load is not None else (self._dir / base).resolve()
+        if key not in self._ids:
+            if self._load is not None:
+                loaded = self._load(base)
+            else:
+                try:
+                    loaded = json.loads(key.read_text(encoding="utf-8-sig"))
+                except (OSError, ValueError):
+                    loaded = None
+            self._ids[key] = isinstance(loaded, dict) and isinstance(loaded.get("$id"), str) \
                 and TYPES_ID.fullmatch(loaded["$id"]) is not None
-        return self._ids[path]
+        return self._ids[key]
 
     def mentions(self, schema: object) -> bool:
         """True if some `$ref` anywhere in the schema names either type (see `mentions_ref_type`)."""
