@@ -103,7 +103,19 @@ whether the schema changed or the anchor is stale.
 - **Modeline beyond the first 64 KiB of leading comments**: both sides read the modeline from the file's
   leading `HEAD_BYTES`, the same bound the `#---` block already had locally.
 - **Several readings of one destination**: Forgejo's longer-ref and folder fallbacks (018) decide the
-  destination's text; the schema is then resolved against the URL as written.
+  destination's text; the schema is then resolved against the URL as written, because the fetcher returns
+  the text and not which reading answered. Known limits, accepted:
+  - *ref with a slash* (`…/branch/reports/data/x.yaml`, branch `reports/data`): the URL parses as ref
+    `reports`, path `data/x.yaml`, so the schema is asked at `reports:data/schema.json`. That 404s and the
+    same fetcher lengthens the ref (`reports/data:schema.json`), which is the right file. A wrong schema
+    is read only if a branch `reports` also exists and holds a `data/schema.json` that types an anchor.
+  - *folder link* answered by its `README.md`: the file name used is the folder's. The README text goes
+    through the YAML or JSON reading only for a folder named `*.yaml` or `*.json`. There it finds no
+    modeline or does not parse, so no anchor comes from it and the frontmatter is read (FR-008), as before.
+  Returning the effective reading from the fetcher would remove both, at the cost of changing the
+  injected `Fetcher` contract; it is left for a later feature.
+- **A schema read that fails transiently** (5xx, timeout after the fetcher's retries) is cached for the
+  run: every destination naming that schema is `web_unverifiable` in that run, never `web_mismatch`.
 
 ## Out of scope
 
