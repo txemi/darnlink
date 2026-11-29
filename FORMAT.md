@@ -146,6 +146,10 @@ web-link := "[" text "](" url ")" ws* "<!--" ws* "web-uuid:" ws* UUID ws* "-->"
 ```
 
 - The destination repository is not recorded in the marker: the URL already names it.
+- The destination's uuid is its whole-file anchor, read with the rules of a local target (§4.2, and
+  frontmatter for a `.md`): for any other file a `#---` block, or a typed whole-file field of a
+  YAML/JSON file whose schema path is resolved relative to that file, in the same repository and ref.
+  A schema that cannot be read leaves the link unverifiable, not stale.
 - Only an explicit, networked check verifies it (darnlink's opt-in `web-check --online`): GitHub
   `blob`/`raw` URLs, and a self-hosted Forgejo's `src/branch/…` URLs once that host is declared. The
   core never goes to the network and leaves `web-uuid` links alone.

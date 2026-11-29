@@ -31,8 +31,9 @@ or a file in **another repository** (`<!-- web-uuid: … -->`, checked by the op
 >
 > Beyond local links, darnlink can also anchor and verify **cross-repo web links** — a Markdown link
 > to a `https://github.com/owner/repo/blob/…` file in *another* repository, anchored to that file's
-> `uuid`. The opt-in **`web-check --online`** command (off by default; **give it a `GITHUB_TOKEN`
-> even for public destinations** — not for permission but for quota: anonymous API calls are 60/h
+> `uuid` (read with the same rules as a local target: frontmatter, `#---` block, or a typed YAML/JSON
+> whose schema is fetched from the same repository and ref). The opt-in **`web-check --online`**
+> command (off by default; **give it a `GITHUB_TOKEN` even for public destinations** — not for permission but for quota: anonymous API calls are 60/h
 > per public IP) anchors a plain link and verifies an anchored one, failing on drift. It's
 > **experimental**, and the core stays fully offline unless you invoke it. A **self-hosted
 > Forgejo** is supported too, once you declare it: `--forgejo https://forge.example.test` (or the

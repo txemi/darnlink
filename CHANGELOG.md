@@ -6,6 +6,18 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **`web-check` reads typed anchors (feature 022).** A web link to a remote YAML file whose modeline
+  names a local schema typing a field as `DarnlinkAnchor`, to a JSON file whose `$schema` does, or to a
+  file with a `#---` uuid block in its leading comments, was always `web_mismatch` ("destination has NO
+  uuid"), although `check` accepts the same file as a local target. The destination's whole-file anchor
+  is now read by the same function as the local scan (`typed_anchors.anchors_of_text`). The schema is
+  resolved relative to the remote file, in the same repository and ref, and fetched once per run with
+  the link's fetcher and token. A schema that cannot be fetched, does not parse, or declares no darnlink
+  type makes the link `web_unverifiable`, never a false `web_mismatch`. `.md` destinations are read as
+  before.
+
 ## [0.36.0] — 2026-11-28
 
 ### Added

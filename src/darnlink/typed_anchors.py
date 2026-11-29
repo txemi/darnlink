@@ -17,6 +17,9 @@ to that README into `ambiguous`. Measured on 2026-10-29 in a fleet repository: 1
 The scan follows the Markdown rules: excluded directory names are skipped, each file is visited once under its
 canonical path, a symlink out of the root is not a target (`TypedAnchors.out_of_root` lists it), and a file carrying the
 `<!-- darnlink-ignore-file -->` marker is not a target (for a code file, in its leading comment lines).
+
+What one file declares is decided by `anchors_of_text`, from its name and text alone; `web-check` calls the same
+function on a fetched destination (feature 022), so a file is a target on the web exactly when it is one here.
 """
 from __future__ import annotations
 
@@ -25,12 +28,12 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterator, List, Optional, Tuple
+from typing import Callable, Dict, Hashable, Iterator, List, Optional, Tuple
 
 from .frontmatter_index import DEFAULT_EXCLUDES, FrontmatterIndex, dir_excluded
 from .links import _IGNORE_FILE_RE
 from .yaml_refs import (CANONICAL_UUID, INVALID_ANCHOR, NO_SCHEMA, UNREADABLE, UNREADABLE_DOC, YAML_SUFFIXES,
-                        RefFinding, TypeRecognizer, file_anchors, modeline_schema)
+                        RefFinding, TypeRecognizer, file_anchors, modeline_schema_text)
 
 #: The line that opens and closes the anchor block of a code file, among its leading comment lines.
 CODE_FENCE = "#---"
@@ -56,6 +59,10 @@ class TypedAnchors:
     findings: List[RefFinding] = field(default_factory=list)
     out_of_root: List[Path] = field(default_factory=list)
     code: set = field(default_factory=set)
+    #: Files whose leading lines name a local schema that is not readable ("unreadable") or declares no darnlink
+    #: type ("untyped"). The local scan reports the first as a finding where it always did; `web-check` reads this
+    #: to tell "the anchor could not be read" from "there is no anchor" (feature 022).
+    schema_problems: Dict[Hashable, str] = field(default_factory=dict)
 
     @property
     def count(self) -> int:
@@ -134,34 +141,50 @@ def _code_anchor(path: Path, head: str, rel: str, found: TypedAnchors) -> None:
                                          "not a link target"))
 
 
+def _read_schema_file(path: Path) -> object:
+    """A local schema file, parsed, or None."""
+    try:   # a regular file of a sane size only: `$schema` may name `/dev/zero` or a fifo
+        return json.loads(path.read_text(encoding="utf-8-sig")) \
+            if path.is_file() and path.stat().st_size <= DATA_MAX_BYTES else None
+    except (OSError, ValueError):
+        return None
+
+
 class _Schemas:
-    """Local JSON Schemas read once each, with their type recognisers."""
+    """JSON Schemas read once each, with their type recognisers. A schema is named by a location: a local `Path`
+    by default; `web-check` passes its own `read` and `recognizer` to name a remote file (feature 022). A location
+    of None names no schema at all, which reads as an unreadable one."""
 
-    def __init__(self) -> None:
-        self._loaded: Dict[Path, Optional[dict]] = {}
-        self._recognizers: Dict[Path, TypeRecognizer] = {}
-        self._typed: Dict[Path, bool] = {}
+    def __init__(self, read: Callable[[Hashable], object] = _read_schema_file,
+                 recognizer: Callable[[Hashable], TypeRecognizer] = TypeRecognizer) -> None:
+        self._read = read
+        self._make = recognizer
+        self._loaded: Dict[Hashable, Optional[dict]] = {}
+        self._recognizers: Dict[Hashable, TypeRecognizer] = {}
+        self._typed: Dict[Hashable, bool] = {}
 
-    def get(self, path: Path) -> Tuple[Optional[dict], Optional[TypeRecognizer]]:
+    def get(self, location: Hashable) -> Tuple[Optional[dict], Optional[TypeRecognizer]]:
         """(schema, recognizer) for a schema that declares an anchor or reference type; (None, None) for one that
         declares neither; ({}, None) for one that cannot be read."""
-        if path not in self._loaded:
-            try:   # a regular file of a sane size only: `$schema` may name `/dev/zero` or a fifo
-                loaded = json.loads(path.read_text(encoding="utf-8-sig")) \
-                    if path.is_file() and path.stat().st_size <= DATA_MAX_BYTES else None
-            except (OSError, ValueError):
-                loaded = None
-            self._loaded[path] = loaded if isinstance(loaded, dict) else None
-        schema = self._loaded[path]
+        if location not in self._loaded:
+            loaded = self._read(location) if location is not None else None
+            self._loaded[location] = loaded if isinstance(loaded, dict) else None
+        schema = self._loaded[location]
         if schema is None:
             return {}, None
-        recognizer = self._recognizers.setdefault(path, TypeRecognizer(path))
-        if path not in self._typed:
-            self._typed[path] = recognizer.mentions(schema)
-        return (schema, recognizer) if self._typed[path] else (None, None)
+        if location not in self._recognizers:
+            self._recognizers[location] = self._make(location)
+        recognizer = self._recognizers[location]
+        if location not in self._typed:
+            self._typed[location] = recognizer.mentions(schema)
+        return (schema, recognizer) if self._typed[location] else (None, None)
 
 
-def _typed_schema(path: Path, decl: str, rel: str, schemas: _Schemas, found: TypedAnchors,
+#: Given the path part of a schema declaration, as written in the file, the schema it names (`_Schemas.get`).
+SchemaLookup = Callable[[str], Tuple[Optional[dict], Optional[TypeRecognizer]]]
+
+
+def _typed_schema(key: Hashable, decl: str, rel: str, schema_for: SchemaLookup, found: TypedAnchors,
                   report: bool = True) -> Tuple[Optional[dict], Optional[TypeRecognizer]]:
     """The schema a file names, if it declares a type; asked BEFORE the file is parsed, so the many data files whose
     schema declares no anchor are never loaded (measured on a fleet repository: 1,556 YAML files, 8 s).
@@ -170,12 +193,15 @@ def _typed_schema(path: Path, decl: str, rel: str, schemas: _Schemas, found: Typ
     base = decl.split("#", 1)[0]
     if "\0" in base:   # no system names a file with a NUL; resolving one raises on Linux but not on Windows with 3.13,
         raise ValueError("the schema path has a NUL character")   # so it is said here, the same everywhere
-    schema, recognizer = schemas.get((path.parent / base).resolve())
+    schema, recognizer = schema_for(base)
     if schema == {}:
+        found.schema_problems[key] = "unreadable"
         if report:
             found.findings.append(RefFinding(NO_SCHEMA, rel, "/", "", "", f"the file names the schema {decl}, which "
                                                                              "is not a readable JSON object"))
         return None, None
+    if schema is None:
+        found.schema_problems[key] = "untyped"
     return schema, recognizer
 
 
@@ -222,39 +248,58 @@ def collect(root: Path, excludes: set = DEFAULT_EXCLUDES, kinds: Tuple[str, ...]
 
 
 def _one_file(path: Path, rel: str, kinds: Tuple[str, ...], schemas: _Schemas, found: TypedAnchors) -> None:
+    """Read just enough of one local file for `anchors_of_text`, which decides."""
     name = path.name.lower()
     with path.open("rb") as fh:
-        if name.endswith(".json"):
-            # `$schema` is looked for in the head first: most JSON files name none, and need not be read whole
-            if "json" in kinds and b'"$schema"' in fh.read(HEAD_BYTES) and path.stat().st_size <= DATA_MAX_BYTES:
-                _json_file(path, rel, schemas, found)
-            return
-        first = fh.read(4)   # one look at the start skips binaries and most code without reading 64 KiB of each
-        if first.startswith(b"\xef\xbb\xbf"):
-            first = first[3:]
-        if not first.startswith(b"#") and not (name.endswith(YAML_SUFFIXES) and first.startswith(b"-")):
-            return   # no leading comment: neither a modeline nor a code block
-        fh.seek(0)
-        raw = fh.read(HEAD_BYTES)
+        if not name.endswith(".json"):
+            first = fh.read(4)   # one look at the start skips binaries and most code without reading 64 KiB of each
+            if first.startswith(b"\xef\xbb\xbf"):
+                first = first[3:]
+            if not first.startswith(b"#") and not (name.endswith(YAML_SUFFIXES) and first.startswith(b"-")):
+                return   # no leading comment: neither a modeline nor a code block
+            fh.seek(0)
+        raw = fh.read(HEAD_BYTES)   # for JSON, `$schema` is looked for in the head first: most JSON files name none
     if raw.startswith(b"\xef\xbb\xbf"):
         raw = raw[3:]
-    if not raw.startswith(b"#") and not (name.endswith(YAML_SUFFIXES) and raw.startswith(b"---")):
+    anchors_of_text(path, name, raw.decode("utf-8", errors="replace"),
+                    size=lambda: path.stat().st_size,
+                    read_all=lambda: path.read_text(encoding="utf-8-sig", errors="replace"),
+                    schema_for=lambda base: schemas.get((path.parent / base).resolve()),
+                    rel=rel, found=found, kinds=kinds)
+
+
+def anchors_of_text(key: Hashable, name: str, head: str, size: Callable[[], int], read_all: Callable[[], str],
+                    schema_for: SchemaLookup, rel: str, found: TypedAnchors, kinds: Tuple[str, ...] = KINDS) -> None:
+    """THE rule for what one non-Markdown file declares as anchors, used by the local scan and by `web-check`
+    (feature 022), so that a file is a target on the web exactly when it is one locally.
+
+    `key` names the file in `found` (a `Path` locally); `name` is its file name, whose suffix decides the kind;
+    `head` is its leading text (at most `HEAD_BYTES`, or all of it); `size` and `read_all` give its size in bytes and
+    its whole text, asked only when needed; `schema_for` loads the schema named by a declaration's path, relative to
+    the file. The anchors go to `found.anchors[key]`, the reasons a declared anchor is not one to `found.findings`."""
+    if head.startswith("\ufeff"):
+        head = head[1:]
+    if name.endswith(".json"):
+        if "json" in kinds and '"$schema"' in head and size() <= DATA_MAX_BYTES:
+            _json_text(key, read_all(), rel, schema_for, found)
         return
-    head = raw.decode("utf-8", errors="replace")
+    if not head.startswith("#") and not (name.endswith(YAML_SUFFIXES) and head.startswith("---")):
+        return
     if "code" in kinds:   # first: a YAML file that does not load must not hide the anchor of its block
-        _code_anchor(path, head, rel, found)
-    if name.endswith(YAML_SUFFIXES) and "yaml" in kinds and path.stat().st_size <= DATA_MAX_BYTES:
-        _yaml_file(path, rel, schemas, found)
+        _code_anchor(key, head, rel, found)
+    if name.endswith(YAML_SUFFIXES) and "yaml" in kinds and size() <= DATA_MAX_BYTES:
+        _yaml_text(key, head, read_all, rel, schema_for, found)
 
 
-def _yaml_file(path: Path, rel: str, schemas: _Schemas, found: TypedAnchors) -> None:
-    decl = modeline_schema(path)
+def _yaml_text(key: Hashable, head: str, read_all: Callable[[], str], rel: str, schema_for: SchemaLookup,
+               found: TypedAnchors) -> None:
+    decl = modeline_schema_text(head)
     if not _is_local(decl):
         return
-    schema, recognizer = _typed_schema(path, decl, rel, schemas, found)
+    schema, recognizer = _typed_schema(key, decl, rel, schema_for, found)
     if schema is None:
         return
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    text = read_all()
     if _IGNORE_FILE_RE.search(text):
         return
     import yaml
@@ -263,11 +308,10 @@ def _yaml_file(path: Path, rel: str, schemas: _Schemas, found: TypedAnchors) -> 
         doc = yaml.load(text, Loader=loader)
     except Exception:
         doc = UNREADABLE_DOC
-    _schema_anchors(doc, schema, recognizer, path, rel, found)
+    _schema_anchors(doc, schema, recognizer, key, rel, found)
 
 
-def _json_file(path: Path, rel: str, schemas: _Schemas, found: TypedAnchors) -> None:
-    text = path.read_text(encoding="utf-8-sig", errors="replace")
+def _json_text(key: Hashable, text: str, rel: str, schema_for: SchemaLookup, found: TypedAnchors) -> None:
     if '"$schema"' not in text or _IGNORE_FILE_RE.search(text):
         return
     try:
@@ -276,9 +320,9 @@ def _json_file(path: Path, rel: str, schemas: _Schemas, found: TypedAnchors) -> 
         return   # without a parsed `$schema` the file declares nothing; JSON syntax is another gate's job
     decl = doc.get("$schema") if isinstance(doc, dict) else None
     if _is_local(decl):
-        schema, recognizer = _typed_schema(path, decl, rel, schemas, found, report=False)
+        schema, recognizer = _typed_schema(key, decl, rel, schema_for, found, report=False)
         if schema is not None:
-            _schema_anchors(doc, schema, recognizer, path, rel, found)
+            _schema_anchors(doc, schema, recognizer, key, rel, found)
 
 
 def with_typed_anchors(index: FrontmatterIndex, found: TypedAnchors) -> FrontmatterIndex:
