@@ -129,11 +129,14 @@ def test_an_unreadable_schema_is_reported_not_skipped(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["findings"][0]["kind"] == "unreadable-schema"
 
 
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows does not allow `:` in a file name")
 def test_a_new_link_that_needs_quotes_gets_them(tmp_path):
     root = _repo(tmp_path, "../old/target.md")
-    (root / "docs" / "target.md").rename(root / "docs" / "a #b.md")
+    # `: ` would end a plain scalar (a `#` is no longer the case: it is written `%23`, see below)
+    (root / "docs" / "target.md").rename(root / "docs" / "a: b.md")
     assert main(["yaml-refs", str(root), "--write"]) == 0
-    assert '  link: "../docs/a #b.md"\n' in (root / "data" / "card.yaml").read_text(encoding="utf-8")
+    assert '  link: "../docs/a: b.md"\n' in (root / "data" / "card.yaml").read_text(encoding="utf-8")
+    assert main(["yaml-refs", str(root)]) == 0
 
 
 def test_write_does_not_trade_a_flow_mapping_repair_for_an_undeclared_line(tmp_path):
@@ -308,3 +311,56 @@ def test_pointers_resolve_escapes_and_indexes():
     assert _at(doc, "/a~1b/0/x~0y") == 1
     assert _at(doc, "") is doc
     assert _at(doc, "/a~1b/5") is None
+
+
+def _hash_repo(tmp_path: Path, link: str) -> Path:
+    """A target in a folder whose name has a `#` (an imported tree), and a card linking to it."""
+    _w(tmp_path / "schemas" / "card.schema.json", json.dumps(SCHEMA))
+    _w(tmp_path / "docs" / "Order 70039 #25528" / "README.md", f"---\nuuid: {U}\n---\n# order\n")
+    _w(tmp_path / "data" / "card.yaml",
+       "# yaml-language-server: $schema=../schemas/card.schema.json\n"
+       f"home:\n  uuid: {U}\n  link: '{link}'\n")
+    return tmp_path
+
+
+def test_a_hash_in_a_folder_name_is_written_percent_encoded(tmp_path, capsys):
+    root = _hash_repo(tmp_path, "../docs/Order 70039 %2325528/README.md")
+    assert main(["yaml-refs", str(root)]) == 0
+    assert "1 ok" in capsys.readouterr().out
+
+
+def test_a_literal_hash_still_starts_the_fragment(tmp_path, capsys):
+    # `../docs/Order 70039 ` names nothing: the `#` is read as the fragment, never as part of the name
+    root = _hash_repo(tmp_path, "../docs/Order 70039 #25528/README.md")
+    assert main(["yaml-refs", str(root)]) == 2
+    out = capsys.readouterr().out
+    assert "REPAIR" in out and "-> ../docs/Order 70039 %2325528/README.md" in out
+
+
+def test_a_repair_into_a_folder_with_a_hash_writes_it_percent_encoded(tmp_path):
+    root = _hash_repo(tmp_path, "../old/README.md")
+    assert main(["yaml-refs", str(root), "--write"]) == 0
+    assert "link: '../docs/Order 70039 %2325528/README.md'" in (root / "data" / "card.yaml").read_text(encoding="utf-8")
+    assert main(["yaml-refs", str(root)]) == 0
+
+
+def test_a_literal_path_that_exists_wins_over_its_decoded_spelling(tmp_path, capsys):
+    # a file really named `100%25.md` keeps resolving literally, as before
+    _w(tmp_path / "schemas" / "card.schema.json", json.dumps(SCHEMA))
+    _w(tmp_path / "docs" / "100%25.md", f"---\nuuid: {U}\n---\n# literal\n")
+    _w(tmp_path / "docs" / "100%.md", f"---\nuuid: {V}\n---\n# decoded\n")
+    _w(tmp_path / "data" / "card.yaml",
+       f"# yaml-language-server: $schema=../schemas/card.schema.json\nhome:\n  uuid: {U}\n  link: ../docs/100%25.md\n")
+    assert main(["yaml-refs", str(tmp_path)]) == 0
+
+
+@pytest.mark.parametrize("name", ["a%b #c", "x%23 #y", "only #hash", "100%25 #n"])
+def test_a_written_yaml_link_reads_back_to_the_same_file(tmp_path, name):
+    from darnlink.paths import relative_link, resolve_yaml_link, yaml_link_path
+    target = tmp_path / "docs" / name / "README.md"
+    _w(target, "# t\n")
+    card = tmp_path / "data" / "card.yaml"
+    _w(card, "")
+    link = yaml_link_path(relative_link(target, card))
+    assert "#" not in link
+    assert resolve_yaml_link(link, card) == target.resolve()

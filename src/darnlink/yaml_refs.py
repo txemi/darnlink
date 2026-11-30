@@ -53,7 +53,8 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import unquote
 
 from .frontmatter_index import DEFAULT_EXCLUDES, build_index, dir_excluded
-from .paths import is_web_href, pointer_fragment, relative_link, resolve_href, resolved, split_fragment
+from .paths import (is_web_href, pointer_fragment, relative_link, resolve_yaml_link, resolved, split_fragment,
+                    yaml_link_path)
 
 REF_DEF_NAME = "DarnlinkRef"
 ANCHOR_DEF_NAME = "DarnlinkAnchor"
@@ -466,9 +467,9 @@ def _probe(link: str, yaml_file: Path) -> Optional[Tuple[Path, bool]]:
     """(the path a link names, whether it is a file); a directory link names the README.md inside. None when the
     path cannot be looked at (a name too long, a NUL, a folder without permission): a finding, not a crash."""
     try:
-        # Literal (`decode=False`): a YAML `link:` is a plain path value, not a Markdown destination, so
-        # neither CommonMark's backslash escapes nor `%XX` decoding apply to it (#74 kept it as it was).
-        points = resolve_href(link, yaml_file, decode=False)
+        # A YAML `link:` is a plain path value, not a Markdown destination: read literally (no CommonMark
+        # escapes, #74), and only if that names nothing, with its `%XX` decoded (a `#` in a name is `%23`).
+        points = resolve_yaml_link(link, yaml_file)
         # A NUL makes `resolve()` raise on Linux, but on Windows with 3.13 it does not, and `is_file()` then says
         # False: the link would read as "names no file". Refused here, so the finding is the same on every system.
         if "\0" in str(points):
@@ -517,8 +518,10 @@ def judge(value: object, yaml_file: Path, index: TargetIndex, root: Path) -> Tup
         return CONFLICT, link, uuid, f"path names an existing file, but the uuid lives in {shown}", ""
     where = f"{shown}#{element}" if element else shown
     # an element's pointer is written percent-encoded, as the Markdown repair writes it; a heading fragment as it was
-    return REPAIR, link, uuid, f"target moved to {where}", \
-        relative_link(target, yaml_file, pointer_fragment(want) if element else want)
+    # a `#` in the new path is written `%23` (`yaml_link_path`), or it would start the fragment
+    new_frag = pointer_fragment(want) if element else want
+    new_path = yaml_link_path(relative_link(target, yaml_file))
+    return REPAIR, link, uuid, f"target moved to {where}", f"{new_path}#{new_frag}" if new_frag else new_path
 
 
 def _judge_missing_uuid(link: str, yaml_file: Path, index: TargetIndex, root: Path) -> Tuple[str, str, str, str, str]:
