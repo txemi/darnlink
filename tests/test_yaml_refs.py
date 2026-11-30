@@ -351,3 +351,15 @@ def test_a_literal_path_that_exists_wins_over_its_decoded_spelling(tmp_path, cap
     _w(tmp_path / "data" / "card.yaml",
        f"# yaml-language-server: $schema=../schemas/card.schema.json\nhome:\n  uuid: {U}\n  link: ../docs/100%25.md\n")
     assert main(["yaml-refs", str(tmp_path)]) == 0
+
+
+@pytest.mark.parametrize("name", ["a%b #c", "x%23 #y", "only #hash", "100%25 #n"])
+def test_a_written_yaml_link_reads_back_to_the_same_file(tmp_path, name):
+    from darnlink.paths import relative_link, resolve_yaml_link, yaml_link_path
+    target = tmp_path / "docs" / name / "README.md"
+    _w(target, "# t\n")
+    card = tmp_path / "data" / "card.yaml"
+    _w(card, "")
+    link = yaml_link_path(relative_link(target, card))
+    assert "#" not in link
+    assert resolve_yaml_link(link, card) == target.resolve()
