@@ -6,6 +6,8 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.37.1] — 2026-11-30
+
 ### Fixed
 
 - **`yaml-refs`: a YAML `link:` can name a path with a `#` in it.** A `link:` value is read literally,
@@ -1654,7 +1656,8 @@ First public release.
 - Ships a [pre-commit](https://pre-commit.com/) hook (`darnlink`, `darnlink-repair`).
 - Format specification: [FORMAT.md](FORMAT.md) <!-- uuid: 9052d864-2a45-4ed4-8725-d8a394e7a7ef -->.
 
-[Unreleased]: https://github.com/txemi/darnlink/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/txemi/darnlink/compare/v0.37.1...HEAD
+[0.37.1]: https://github.com/txemi/darnlink/compare/v0.37.0...v0.37.1
 [0.37.0]: https://github.com/txemi/darnlink/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/txemi/darnlink/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/txemi/darnlink/compare/v0.34.1...v0.35.0
