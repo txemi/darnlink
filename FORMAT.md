@@ -170,6 +170,10 @@ owner_doc:
   type), the published `$id`, or a path or URL ending in `ref.schema.json`. A mapping that only looks
   like one is never touched.
 - `link` may carry a JSON-Pointer fragment to reach one element's anchor (§4.2).
+- `link` is a plain path, read literally (no Markdown escapes, no `%XX`: `a%20b.md` is not `a b.md`).
+  A `#` always starts the fragment, so a `#` in a file or folder name is written `%23` (and a `%` in
+  such a path `%25`): when the literal path names nothing, `%23` and `%25` are read as `#` and `%`.
+  No other escape is decoded. A repair writes it that way.
 - It resolves and repairs like a robust Markdown link (darnlink: `yaml-refs`, `--write`). A reference
   with a `link` and no `uuid` may be **filled** from its target when exactly one anchor fits; a uuid is
   copied from the target, never minted. A `link` that is a web URL is not checked here.

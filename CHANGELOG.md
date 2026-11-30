@@ -6,6 +6,15 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **`yaml-refs`: a YAML `link:` can name a path with a `#` in it.** A `link:` value is read literally,
+  and a `#` always starts its fragment, so a target in a folder like `Order 70039 #25528/` could not be
+  linked at all. When the literal path names nothing, `%23` and `%25` in it are now read as `#` and `%`
+  (`paths.resolve_yaml_link`); no other escape is decoded, so `a%20b.md` still does not name `a b.md`
+  (#74). A link that resolved before resolves to the same place. A repair (`--write`) into such a folder writes `%23` (`paths.yaml_link_path`), instead of a raw
+  `#` that left the new link broken.
+
 ## [0.37.0] — 2026-11-30
 
 ### Fixed

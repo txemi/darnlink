@@ -144,6 +144,38 @@ def resolve_href(href: str, linking_file: Path, decode: bool = True) -> Path:
     return literal if literal.exists() else t
 
 
+#: The only escapes a YAML `link:` path may carry: `%23` (`#`) and `%25` (`%`), see `resolve_yaml_link`.
+_YAML_ESCAPE = re.compile(r"%(23|25)")
+
+
+def resolve_yaml_link(href: str, linking_file: Path) -> Path:
+    """Absolute path a YAML `link:` value points to; the fragment is dropped, as in `resolve_href`.
+
+    A YAML `link:` is a plain path, read literally (no CommonMark escapes, no `%XX`: `a%20b.md` does not
+    name `a b.md`, #74). But a `#` always starts the fragment, so a path with a `#` in a file or folder
+    name (an imported tree: «Order 70039 #25528») cannot be written literally. So, when the literal path
+    does not exist, the path part with `%23` read as `#` (and `%25` as `%`, so a literal `%23` can still
+    be written) is tried; no other escape is decoded, since every other character can be written as it
+    is. A link that resolved before keeps resolving to the same place. If neither spelling exists, the
+    literal one is returned.
+    """
+    path_part, _ = split_fragment(href)
+    literal = resolved(linking_file.parent / path_part)
+    if literal.exists():
+        return literal
+    decoded = _YAML_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)), path_part)
+    if decoded == path_part:
+        return literal
+    t = resolved(linking_file.parent / decoded)
+    return t if t.exists() else literal
+
+
+def yaml_link_path(rel_posix: str) -> str:
+    """A relative path written as a YAML `link:` value: literal, unless it has a `#`, which would start the
+    fragment; then `%` and `#` are percent-encoded, which `resolve_yaml_link` reads back."""
+    return rel_posix.replace("%", "%25").replace("#", "%23") if "#" in rel_posix else rel_posix
+
+
 def relative_link(target: Path, linking_file: Path, fragment: str = "") -> str:
     """Path to `target` written relative to the directory of `linking_file`, POSIX style.
 
