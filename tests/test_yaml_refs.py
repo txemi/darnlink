@@ -129,6 +129,7 @@ def test_an_unreadable_schema_is_reported_not_skipped(tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["findings"][0]["kind"] == "unreadable-schema"
 
 
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="Windows does not allow `:` in a file name")
 def test_a_new_link_that_needs_quotes_gets_them(tmp_path):
     root = _repo(tmp_path, "../old/target.md")
     # `: ` would end a plain scalar (a `#` is no longer the case: it is written `%23`, see below)
