@@ -36,7 +36,9 @@ requires_bash = pytest.mark.skipif(
 )
 
 EXAMPLES = Path(__file__).resolve().parent.parent / "recipes" / "examples"
-ACTIONS = EXAMPLES / "github-actions-darnlink-gate.yml"
+# The Actions shell lives in the composite action; the example workflow only calls it.
+ACTIONS_EXAMPLE = EXAMPLES / "github-actions-darnlink-gate.yml"
+ACTION = EXAMPLES.parent / "action.yml"
 JENKINS_STAGE = EXAMPLES / "Jenkinsfile-stage.groovy"
 # The Jenkins shell lives in the shared-library step; the example stage only calls it.
 JENKINS = EXAMPLES.parent.parent / "vars" / "darnlinkGate.groovy"
@@ -45,7 +47,7 @@ JENKINS = EXAMPLES.parent.parent / "vars" / "darnlinkGate.groovy"
 # silent `VER=v0.7.0` fallback, a `\.` that is a Groovy compile error, a curl repointed at another
 # owner — and the suite stayed green on all seven, while the commit message claimed the mutations
 # were killed. They were killed in the file the tests actually touched.
-EXECUTED = (ACTIONS, JENKINS)
+EXECUTED = (ACTION, JENKINS)
 
 # Two extractions, on purpose. The python3 call is IDENTICAL in both examples and is compared as
 # such; the failure branch is not — Actions wants a `::error::` annotation, Jenkins plain stderr.
@@ -86,11 +88,11 @@ def _cfg(tmp_path: Path, payload) -> Path:
 def test_the_two_examples_derive_the_pin_identically():
     """They diverged once already: two hand-escaped regexes doing the same job, one of which was a
     Groovy compile error away from shipping broken. Identical text is the only cheap guarantee."""
-    assert _py_call(ACTIONS) == _py_call(JENKINS)
+    assert _py_call(ACTION) == _py_call(JENKINS)
 
 
 @pytest.mark.parametrize("path", [
-    ACTIONS, JENKINS, JENKINS_STAGE,
+    ACTION, ACTIONS_EXAMPLE, JENKINS, JENKINS_STAGE,
     EXAMPLES / "README.md",
     # The canonical recipe README too, and it is the one that proves the point: the first pass fixed
     # its `curl` and left two config blocks pinned at v0.7.0 and v0.18.0 — so "there is only one pin"
@@ -109,8 +111,8 @@ def test_no_shipped_recipe_doc_carries_a_literal_pin(path):
 
 def test_the_actions_example_is_valid_yaml_and_wires_the_derivation_through():
     yaml = pytest.importorskip("yaml")
-    doc = yaml.safe_load(ACTIONS.read_text(encoding="utf-8"))
-    steps = doc["jobs"]["gate"]["steps"]
+    doc = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    steps = doc["runs"]["steps"]
     derive = next(s for s in steps if "python3 -c" in s.get("run", ""))
     fetch = next(s for s in steps if "curl" in s.get("run", ""))
     # Derived into GITHUB_ENV, and consumed by the fetch — a value written and never read is the
@@ -137,7 +139,7 @@ def test_the_jenkins_example_fetches_the_version_it_derived():
     assert text.index("VER=$(") < text.index("raw.githubusercontent.com"), "derive before fetch"
 
 
-@pytest.mark.parametrize("path", [ACTIONS, JENKINS, EXAMPLES.parent / "README.md"],
+@pytest.mark.parametrize("path", [ACTION, JENKINS, EXAMPLES.parent / "README.md"],
                          ids=lambda p: p.name)
 def test_every_recipe_fetch_points_at_this_repo(path):
     """These files are copy-paste templates that download a script and run it. Repointing the host
@@ -234,10 +236,10 @@ RECIPE_SHA_KEY = "recipe_sha256"
 
 def _fetch_shell(path: Path) -> str:
     """The shipped fetch-and-verify shell, with `curl` stubbed to write known bytes."""
-    if path is ACTIONS:
+    if path is ACTION:
         yaml = pytest.importorskip("yaml")
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        body = next(s["run"] for s in doc["jobs"]["gate"]["steps"]
+        body = next(s["run"] for s in doc["runs"]["steps"]
                     if "curl" in s.get("run", "") and "sha256sum" in s.get("run", ""))
     else:
         # The step keeps its shell in gateShell(), which hands it to `sh` and to the Windows bash.
@@ -406,7 +408,7 @@ def test_both_examples_carry_the_same_verification_contract():
     """The two templates drifted once already (the Jenkins one shipped without the fetch-version
     check the Actions one had, and the suite was green). The checksum wall must not drift the same
     way: whatever one verifies, the other verifies."""
-    a = ACTIONS.read_text(encoding="utf-8")
+    a = ACTION.read_text(encoding="utf-8")
     j = JENKINS.read_text(encoding="utf-8")
     for token, what in [("recipe_sha256", "reads the digest key"),
                         ("tr 'A-F' 'a-f'", "accepts an uppercase digest"),
@@ -475,6 +477,26 @@ def test_the_macOS_fallback_actually_works(tmp_path, example):
         f"the shasum fallback did not produce a matching digest: {r.stdout}{r.stderr}")
     assert "checksum OK" in (r.stdout + r.stderr), (
         f"the fallback ran but did not confirm a match: {r.stdout}{r.stderr}")
+
+
+def test_the_actions_example_calls_the_composite_action_and_carries_no_shell():
+    """Same property as the Jenkins stage: the shell lives once (recipes/action.yml). A `run:` here
+    would be a copy that drifts."""
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load(ACTIONS_EXAMPLE.read_text(encoding="utf-8"))
+    steps = doc["jobs"]["gate"]["steps"]
+    assert not [s for s in steps if "run" in s], "the Actions example carries a run: step again"
+    assert any(str(s.get("uses", "")).startswith("txemi/darnlink/recipes@") for s in steps)
+
+
+def test_every_run_step_of_the_composite_action_declares_a_shell():
+    """A composite `run:` step without `shell:` is rejected by GitHub at load time."""
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load(ACTION.read_text(encoding="utf-8"))
+    assert doc["runs"]["using"] == "composite"
+    runs = [s for s in doc["runs"]["steps"] if "run" in s]
+    assert runs
+    assert all(s.get("shell") == "bash" for s in runs)
 
 
 def test_the_jenkins_example_stage_calls_the_library_and_carries_no_shell():
