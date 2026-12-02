@@ -14,6 +14,11 @@ All notable changes to darnlink are documented here. The format is based on
   path is absolute or relative to the git top level; a value that is not a folder exits 1. Every run
   with it says so on stderr, so an inherited variable never narrows the gate unseen. Unset, nothing
   changes. A pin older than this release ignores the variable after the hand-off.
+- **A JSON file can anchor itself with the root key `"x-darnlink": {"uuid": "…"}`.** A generated
+  `*.schema.json` could not be a link target: its `$schema` is the metaschema URI, and JSON has no
+  `#---` block. The key declares the uuid of the whole file, like a `#---` block (it gives way to a
+  Markdown frontmatter with the same uuid); a wrong value is `invalid-anchor`, a nested key means
+  nothing, and `web-check` reads it too (spec 023).
 
 ## [0.38.0] — 2026-12-02
 

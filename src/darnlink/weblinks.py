@@ -1094,7 +1094,7 @@ def _destination_anchors(gu: GithubUrl, text: str, token: Optional[str],
     """(status, uuids) of a fetched destination: its whole-file anchors (element pointer `''`), read with the
     rules of a local target (feature 022). A `.md` is read from its frontmatter, as before. Any other file is
     asked first what `anchors_of_text` finds — a `#---` block, a YAML modeline or a JSON `$schema` naming a
-    schema of its repository — and, when it finds no anchor and no schema problem, read from its frontmatter as
+    schema of its repository, a JSON `x-darnlink` key — and, when it finds no anchor and no schema problem, read from its frontmatter as
     before (a folder link reads its README this way)."""
     text = text.lstrip("\ufeff")
     if names_md(gu.path):
