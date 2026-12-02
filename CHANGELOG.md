@@ -11,8 +11,9 @@ All notable changes to darnlink are documented here. The format is based on
 - **`DARNLINK_GATE_ROOT=<dir>`: the gate recipes (bash and PowerShell) judge a subfolder as if it were
   the repository root.** For a project that lives inside another repo: its own `darnlink-gate.json`,
   its links, and only its staged files, named relative to it (`git diff --cached --relative`). The
-  path is absolute or relative to the git top level; a value that is not a folder exits 1. Unset,
-  nothing changes. A pin older than this release ignores the variable after the hand-off.
+  path is absolute or relative to the git top level; a value that is not a folder exits 1. Every run
+  with it says so on stderr, so an inherited variable never narrows the gate unseen. Unset, nothing
+  changes. A pin older than this release ignores the variable after the hand-off.
 - **A composite GitHub Action for the link gate: `uses: txemi/darnlink/recipes@<tag>`.** The Actions
   example used to be a template that every repo copied, and the copies drifted. Its steps (derive the pin from `darnlink-gate.json`, fetch the recipe, verify its checksum
   before `chmod`, run fail-closed) now live once in `recipes/action.yml`, with inputs

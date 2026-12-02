@@ -1296,6 +1296,16 @@ def test_gate_root_ignores_what_is_staged_outside_the_subfolder(sandbox):
 
     assert r.returncode == 0, r.stdout + r.stderr
     assert "never_existed.md" not in (r.stdout + r.stderr)
+    assert "gating only" in r.stderr and "DARNLINK_GATE_ROOT" in r.stderr   # never narrowed unseen
+
+
+def test_without_gate_root_nothing_is_said_about_it(sandbox):
+    repo, run = sandbox
+    _nested_project(sandbox)
+
+    r = _run_at_root(repo, run, None)
+
+    assert "DARNLINK_GATE_ROOT" not in r.stderr
 
 
 def test_gate_root_absolute_path_works_too(sandbox):

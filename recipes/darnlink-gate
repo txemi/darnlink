@@ -185,6 +185,8 @@ if [ -n "${DARNLINK_GATE_ROOT:-}" ]; then
   fi
   root="$(cd "$_gate_root" && pwd -P)"
   STAGED_REL=(--relative)
+  # Always said out loud: a variable inherited from the environment would otherwise narrow the gate unseen.
+  echo "darnlink-gate: gating only $root (DARNLINK_GATE_ROOT); nothing outside it is judged." >&2
 fi
 cfg="$root/darnlink-gate.json"
 

@@ -48,6 +48,8 @@ if ($env:DARNLINK_GATE_ROOT) {
   }
   $root = (Resolve-Path -LiteralPath $gateRoot).Path
   $script:stagedRelative = ' --relative'
+  # Always said out loud: a variable inherited from the environment would otherwise narrow the gate unseen.
+  [Console]::Error.WriteLine("darnlink-gate: gating only $root (DARNLINK_GATE_ROOT); nothing outside it is judged.")
 }
 Set-Location -LiteralPath $root
 # Set-Location does not move the PROCESS cwd, and [IO.Path]::GetFullPath resolves against that one:
