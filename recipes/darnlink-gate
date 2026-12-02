@@ -138,6 +138,9 @@
 # DARNLINK_GATE_SCOPE, DARNLINK_GATE_FAIL_CLOSED, DARNLINK_GATE_REPORT (a file for the check --json
 # document). Typical wiring: config says scope=repo; the
 # pre-commit hook exports DARNLINK_GATE_SCOPE=staged; CI leaves it repo and sets FAIL_CLOSED=1.
+# DARNLINK_GATE_ROOT=<dir> gates a subfolder (absolute, or relative to the git top level) as if it
+# were the repo root: its own darnlink-gate.json, its links, its staged files. Exit 1 if not a folder.
+# The hand-off keeps it, but a pinned recipe older than the one that added it ignores it.
 # The hand-off to the pinned recipe reads four more:
 #   DARNLINK_GATE_RECIPE_BASE  where to fetch it from, default https://raw.githubusercontent.com/txemi/darnlink;
 #                              `<ver>/recipes/darnlink-gate` is appended. Fetched with a 10 s connect and
@@ -166,6 +169,25 @@
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+# DARNLINK_GATE_ROOT=<dir> (absolute, or relative to the git top level): gate THAT folder as if it were
+# the repository root -- a project that lives as a subfolder of another repo (its config, its links,
+# its staged files). `git diff --cached` then runs with `--relative`, so the staged names come relative
+# to that folder and only from it. Unset, nothing changes.
+STAGED_REL=()
+if [ -n "${DARNLINK_GATE_ROOT:-}" ]; then
+  case "$DARNLINK_GATE_ROOT" in
+    /*) _gate_root="$DARNLINK_GATE_ROOT" ;;
+    *) _gate_root="$root/$DARNLINK_GATE_ROOT" ;;
+  esac
+  if [ ! -d "$_gate_root" ]; then
+    echo "darnlink-gate: DARNLINK_GATE_ROOT=$DARNLINK_GATE_ROOT is not a directory" >&2
+    exit 1
+  fi
+  root="$(cd "$_gate_root" && pwd -P)"
+  STAGED_REL=(--relative)
+  # Always said out loud: a variable inherited from the environment would otherwise narrow the gate unseen.
+  echo "darnlink-gate: gating only $root (DARNLINK_GATE_ROOT); nothing outside it is judged." >&2
+fi
 cfg="$root/darnlink-gate.json"
 
 # The interpreter every JSON read below uses: `python3`, or `python` when THAT is the Python 3. A
@@ -989,7 +1011,7 @@ STAGED=()
 stg_list="$(mktemp)" || bail "(staged) cannot create a temp file"
 trap 'rm -f "$stg_list"' EXIT
 stg_rc=0
-git diff --cached -z --name-only --diff-filter=ACMR -- '*.md' > "$stg_list" 2>/dev/null || stg_rc=$?
+git diff --cached -z --name-only ${STAGED_REL[@]+"${STAGED_REL[@]}"} --diff-filter=ACMR -- '*.md' > "$stg_list" 2>/dev/null || stg_rc=$?
 if [ "$stg_rc" -ne 0 ]; then
   bail "(staged) cannot list the staged files (git diff --cached failed, rc=$stg_rc)"
 fi

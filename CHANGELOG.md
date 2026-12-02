@@ -6,6 +6,15 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`DARNLINK_GATE_ROOT=<dir>`: the gate recipes (bash and PowerShell) judge a subfolder as if it were
+  the repository root.** For a project that lives inside another repo: its own `darnlink-gate.json`,
+  its links, and only its staged files, named relative to it (`git diff --cached --relative`). The
+  path is absolute or relative to the git top level; a value that is not a folder exits 1. Every run
+  with it says so on stderr, so an inherited variable never narrows the gate unseen. Unset, nothing
+  changes. A pin older than this release ignores the variable after the hand-off.
+
 ## [0.38.0] — 2026-12-02
 
 ### Added
