@@ -234,7 +234,7 @@ load-bearing reason the maximum is livable.
 **Complete, copy-paste files for all three layers** are in
 [`recipes/examples/`](../recipes/examples/) <!-- uuid: f8da8344-8293-4c05-b154-8bdb088adddf --> — [`pre-commit`](../recipes/examples/pre-commit) (staged) ·
 [`pre-push`](../recipes/examples/pre-push) (whole repo) ·
-[`github-actions-darnlink-gate.yml`](../recipes/examples/github-actions-darnlink-gate.yml) and
+[`github-actions-darnlink-gate.yml`](../recipes/examples/github-actions-darnlink-gate.yml) (a thin caller of the composite action [`recipes/action.yml`](../recipes/action.yml)) and
 [`Jenkinsfile-stage.groovy`](../recipes/examples/Jenkinsfile-stage.groovy) (the server wall,
 fail-closed; it calls the shared-library step [`vars/darnlinkGate.groovy`](../vars/darnlinkGate.groovy), where the
 Jenkins shell lives once, for Linux, macOS and Windows agents alike). They're whole working artifacts, not snippets to assemble — assembling the CI one wrong

@@ -6,6 +6,15 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **A composite GitHub Action for the link gate: `uses: txemi/darnlink/recipes@<tag>`.** The Actions
+  example used to be a template that every repo copied, and the copies drifted. Its steps (derive the pin from `darnlink-gate.json`, fetch the recipe, verify its checksum
+  before `chmod`, run fail-closed) now live once in `recipes/action.yml`, with inputs
+  `working-directory`, `fail-closed`, `github-token` and `setup-uv`; the example is a thin caller.
+  The `uses:` ref pins only the wrapper: the recipe version still comes from `ref` in
+  `darnlink-gate.json`. The root `action.yml` (darnlink from PyPI) is unchanged.
+
 ## [0.37.1] — 2026-11-30
 
 ### Fixed
