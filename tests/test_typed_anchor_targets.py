@@ -317,3 +317,80 @@ def test_yaml_refs_writes_the_pointer_fragment_encoded(tmp_path, capsys):
     capsys.readouterr()
     assert "link: ../inv/hosts.json#/by%20name/my%20host\n" in card.read_text(encoding="utf-8")
     assert main(["yaml-refs", str(tmp_path)]) == 0
+
+
+# --- feature 023: the `x-darnlink` root key of a JSON file ---------------------------------------
+
+
+def _xdl_json(root: Path, value, where="schemas/generated.schema.json", **extra) -> Path:
+    doc = {"$schema": "https://json-schema.org/draft/2020-12/schema", "x-darnlink": value, "type": "object", **extra}
+    _w(root / where, json.dumps(doc, indent=1))
+    return root / where
+
+
+def _got(root: Path, found) -> set:
+    return {(p.relative_to(root.resolve()).as_posix(), e, u) for p, items in found.anchors.items() for e, u in items}
+
+
+def test_an_x_darnlink_key_anchors_the_whole_json_file(tmp_path):
+    _xdl_json(tmp_path, {"uuid": C1})
+    found = collect(tmp_path)
+    assert _got(tmp_path, found) == {("schemas/generated.schema.json", "", C1)}
+    assert found.findings == []
+
+
+def test_a_markdown_link_to_an_x_darnlink_json_resolves_and_is_repaired_when_it_moves(tmp_path, capsys):
+    target = _xdl_json(tmp_path, {"uuid": C1})
+    readme = _readme(tmp_path, "../schemas/generated.schema.json", C1)
+    out = _check(tmp_path, capsys)
+    assert out["exit_code"] == 0 and out["typed_anchors"] == 1
+    (tmp_path / "gen").mkdir()
+    target.rename(tmp_path / "gen" / "generated.schema.json")
+    assert _check(tmp_path, capsys)["exit_code"] == 2
+    assert main([str(tmp_path), "--write"]) == 0
+    assert f"[it](../gen/generated.schema.json) <!-- uuid: {C1} -->" in readme.read_text(encoding="utf-8")
+
+
+def test_an_invalid_x_darnlink_key_is_reported_and_not_collected(tmp_path):
+    cases = {"a.json": ("not an object", "/x-darnlink"), "b.json": ({"owner": "x"}, "/x-darnlink/uuid"),
+             "c.json": ({"uuid": C1.upper()}, "/x-darnlink/uuid"), "d.json": ({"uuid": 7}, "/x-darnlink/uuid")}
+    for name, (value, _) in cases.items():
+        _xdl_json(tmp_path, value, where=name)
+    found = collect(tmp_path)
+    assert found.anchors == {}
+    got = {(f.kind, f.file, f.pointer) for f in found.findings}
+    assert got == {("invalid-anchor", name, pointer) for name, (_, pointer) in cases.items()}
+    assert all(f.detail.endswith("not a link target") for f in found.findings)
+
+
+def test_a_nested_x_darnlink_key_declares_nothing(tmp_path):
+    _w(tmp_path / "n.json", json.dumps({"properties": {"x-darnlink": {"uuid": C1}}, "items": [{"x-darnlink": 1}]}))
+    _w(tmp_path / "list.json", json.dumps([{"x-darnlink": {"uuid": C1}}]))
+    found = collect(tmp_path)
+    assert found.anchors == {} and found.findings == []
+
+
+def test_the_ignore_marker_and_invalid_json_keep_an_x_darnlink_file_out(tmp_path):
+    _xdl_json(tmp_path, {"uuid": C1}, where="i.json", description="<!-- darnlink-ignore-file -->")
+    _w(tmp_path / "broken.json", '{"x-darnlink": {"uuid": "' + C1 + '"},')
+    found = collect(tmp_path)
+    assert found.anchors == {} and found.findings == []
+
+
+def test_an_x_darnlink_that_repeats_a_markdown_uuid_gives_way_to_the_markdown(tmp_path, capsys):
+    """A generated schema next to its README, both carrying the entity's uuid: the links stay unambiguous."""
+    _w(tmp_path / "a.md", f"---\nuuid: {C1}\n---\n# A\n")
+    _w(tmp_path / "b.md", f"see [a](a.md) <!-- uuid: {C1} -->\n")
+    _xdl_json(tmp_path, {"uuid": C1})
+    out = _check(tmp_path, capsys)
+    assert out["exit_code"] == 0 and out["integrity"]["findings"] == []
+
+
+def test_a_json_with_a_typed_schema_and_an_x_darnlink_key_counts_both(tmp_path):
+    _schemas(tmp_path)
+    _w(tmp_path / "inv" / "hosts.json", json.dumps({"$schema": "../schemas/inventory.schema.json",
+                                                    "x-darnlink": {"uuid": C1},
+                                                    "hosts": [{"name": "web", "uuid": H1}]}))
+    found = collect(tmp_path)
+    assert _got(tmp_path, found) == {("inv/hosts.json", "", C1), ("inv/hosts.json", "/hosts/0", H1)}
+    assert found.findings == []

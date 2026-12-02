@@ -23,7 +23,7 @@ that get relocated and refactored over time.
 
 The links live in Markdown, but what they point at need not be Markdown: a link can target a `.md`
 file, a **folder** (through its `README.md`), a **YAML or JSON file** whose local schema marks a
-`DarnlinkAnchor`, a **script or config file** carrying a `#---` uuid block in its leading comments,
+`DarnlinkAnchor`, a **JSON file** carrying a root `"x-darnlink": {"uuid": …}` key, a **script or config file** carrying a `#---` uuid block in its leading comments,
 or a file in **another repository** (`<!-- web-uuid: … -->`, checked by the opt-in `web-check`).
 [FORMAT.md](FORMAT.md) <!-- uuid: 9052d864-2a45-4ed4-8725-d8a394e7a7ef --> is the spec for every form.
 
@@ -31,7 +31,7 @@ or a file in **another repository** (`<!-- web-uuid: … -->`, checked by the op
 >
 > Beyond local links, darnlink can also anchor and verify **cross-repo web links** — a Markdown link
 > to a `https://github.com/owner/repo/blob/…` file in *another* repository, anchored to that file's
-> `uuid` (read with the same rules as a local target: frontmatter, `#---` block, or a typed YAML/JSON
+> `uuid` (read with the same rules as a local target: frontmatter, `#---` block, `x-darnlink` key, or a typed YAML/JSON
 > whose schema is fetched from the same repository and ref). The opt-in **`web-check --online`**
 > command (off by default; **give it a `GITHUB_TOKEN` even for public destinations** — not for permission but for quota: anonymous API calls are 60/h
 > per public IP) anchors a plain link and verifies an anchored one, failing on drift. It's
@@ -188,7 +188,10 @@ to them, and are repaired when the file moves. An anchor that identifies one ele
 linked with the element's JSON Pointer as fragment (`hosts.yaml#/hosts/3`), repaired too when the
 element moves. The plain top-level `uuid` of a YAML file without a typed schema is a target for
 `yaml-refs` only, never for Markdown links: such a file often repeats the uuid of the README beside it.
-For the same reason a `#---` block whose uuid is also a Markdown file's gives way to that file.
+A JSON file that cannot name such a schema (a generated `*.schema.json`, whose `$schema` is the
+metaschema) anchors itself with a root key, `"x-darnlink": {"uuid": "…"}`, read like a `#---` block
+(feature 023). For the same reason a `#---` block or `x-darnlink` key whose uuid is also a Markdown file's
+gives way to that file.
 The problems of the anchors themselves (an invalid value, an unreadable schema) are reported by
 `yaml-refs`; `check` only counts them (`typed_anchors` in its JSON).
 

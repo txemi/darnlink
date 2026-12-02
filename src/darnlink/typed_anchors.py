@@ -5,7 +5,8 @@ an anchor. A value that merely looks like a uuid is not one: most uuids in data 
 Three kinds of file qualify:
 
 - a YAML file whose modeline names a local JSON Schema: every `DarnlinkAnchor` position (`yaml_refs.file_anchors`);
-- a JSON file whose `$schema` key names a local JSON Schema: the same positions;
+- a JSON file whose `$schema` key names a local JSON Schema: the same positions; or whose root key `x-darnlink`
+  holds `{"uuid": …}`: the anchor of the whole file (feature 023: a generated `*.schema.json` cannot name a schema);
 - any other file whose leading `#` comment lines hold a block between two `#---` lines: the `uuid` key of that block
   is the anchor of the whole file (Python, shell, YAML, TOML, Ruby; other comment syntaxes are a later feature).
 
@@ -47,14 +48,17 @@ _LINE_END = re.compile(r"\r\n|\r|\n")
 _UUID_LINE = re.compile(r"^\s*['\"]?uuid['\"]?\s*:", re.MULTILINE)
 #: A URI scheme (`file:`, `urn:`): two letters at least, so a Windows drive (`C:`) is still a path.
 _URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]+:")
+#: The reserved root key of a JSON file that declares the anchor of the whole file (feature 023).
+JSON_ANCHOR_KEY = "x-darnlink"
 
 
 @dataclass
 class TypedAnchors:
     """What `collect` found. `anchors` maps a file to its good anchors as (element pointer, uuid); '' is the whole
     file. `findings` are the anchors that are not targets, and why (`yaml-refs` reports them). `code` holds the
-    (file, uuid) of each `#---` block anchor: a file declares it without adopting a schema, so it gives way to a
-    Markdown frontmatter with the same uuid instead of making the links to that Markdown file ambiguous."""
+    (file, uuid) of each self-declared whole-file anchor (`#---` block or `x-darnlink` key): a file declares it
+    without adopting a schema, so it gives way to a Markdown frontmatter with the same uuid instead of making the
+    links to that Markdown file ambiguous."""
     anchors: Dict[Path, List[Tuple[str, str]]] = field(default_factory=dict)
     findings: List[RefFinding] = field(default_factory=list)
     out_of_root: List[Path] = field(default_factory=list)
@@ -280,7 +284,8 @@ def anchors_of_text(key: Hashable, name: str, head: str, size: Callable[[], int]
     if head.startswith("\ufeff"):
         head = head[1:]
     if name.endswith(".json"):
-        if "json" in kinds and '"$schema"' in head and size() <= DATA_MAX_BYTES:
+        if "json" in kinds and ('"$schema"' in head or f'"{JSON_ANCHOR_KEY}"' in head) \
+                and size() <= DATA_MAX_BYTES:
             _json_text(key, read_all(), rel, schema_for, found)
         return
     if not head.startswith("#") and not (name.endswith(YAML_SUFFIXES) and head.startswith("---")):
@@ -312,24 +317,47 @@ def _yaml_text(key: Hashable, head: str, read_all: Callable[[], str], rel: str, 
 
 
 def _json_text(key: Hashable, text: str, rel: str, schema_for: SchemaLookup, found: TypedAnchors) -> None:
-    if '"$schema"' not in text or _IGNORE_FILE_RE.search(text):
+    if ('"$schema"' not in text and f'"{JSON_ANCHOR_KEY}"' not in text) or _IGNORE_FILE_RE.search(text):
         return
     try:
         doc = json.loads(text)
     except ValueError:
-        return   # without a parsed `$schema` the file declares nothing; JSON syntax is another gate's job
-    decl = doc.get("$schema") if isinstance(doc, dict) else None
+        return   # an unparsed file declares nothing; JSON syntax is another gate's job
+    if not isinstance(doc, dict):
+        return
+    if JSON_ANCHOR_KEY in doc:
+        _json_key_anchor(key, doc[JSON_ANCHOR_KEY], rel, found)
+    decl = doc.get("$schema")
     if _is_local(decl):
         schema, recognizer = _typed_schema(key, decl, rel, schema_for, found, report=False)
         if schema is not None:
             _schema_anchors(doc, schema, recognizer, key, rel, found)
 
 
+def _json_key_anchor(key: Hashable, value: object, rel: str, found: TypedAnchors) -> None:
+    """The root `x-darnlink` key (feature 023): `{"uuid": <lowercase canonical uuid>}` anchors the whole file, as a
+    `#---` block does. A reserved key declared wrong is reported: it can only be a mistake."""
+    if not isinstance(value, dict):
+        found.findings.append(RefFinding(INVALID_ANCHOR, rel, f"/{JSON_ANCHOR_KEY}", "", str(value),
+                                         f"the {JSON_ANCHOR_KEY} key must be an object with a uuid: "
+                                         "not a link target"))
+        return
+    uuid = value.get("uuid")
+    if isinstance(uuid, str) and CANONICAL_UUID.fullmatch(uuid):
+        _add(found, key, [("", uuid)])
+        found.code.add((key, uuid))
+    else:
+        found.findings.append(RefFinding(INVALID_ANCHOR, rel, f"/{JSON_ANCHOR_KEY}/uuid", "", str(uuid),
+                                         f"the uuid of the {JSON_ANCHOR_KEY} key must be a lowercase canonical "
+                                         "uuid: not a link target"))
+
+
 def with_typed_anchors(index: FrontmatterIndex, found: TypedAnchors) -> FrontmatterIndex:
     """A copy of a Markdown index with the typed anchors added as targets. A uuid declared twice, by any two files
-    or two elements, is ambiguous, as between two Markdown files; except that a `#---` block anchor gives way to a
-    Markdown frontmatter with its uuid (a script and its README, a copied file): it is skipped, so a tree that was
-    green before typed anchors existed stays green."""
+    or two elements, is ambiguous, as between two Markdown files; except that a self-declared whole-file anchor
+    (`#---` block or `x-darnlink` key) gives way to a Markdown frontmatter with its uuid (a script and its README, a
+    generated schema and its README, a copied file): it is skipped, so a tree that was green before typed anchors
+    existed stays green."""
     anchors = {p: [(e, u) for e, u in items
                    if (p, u) not in found.code or (u not in index.by_uuid and u not in index.duplicates)]
                for p, items in found.anchors.items()}

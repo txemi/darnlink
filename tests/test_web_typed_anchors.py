@@ -174,3 +174,13 @@ def test_the_shared_rule_gives_the_same_whole_file_anchor_as_the_local_scan(tmp_
         status, web_whole = _destination_anchors(gu, FILES[rel], "t", schemas)
         assert (status, web_whole) == ("valid", local_whole), rel
         assert local_whole
+
+
+# --- feature 023: the `x-darnlink` root key ----------------------------------------------------------------------
+
+def test_an_anchored_link_to_a_json_with_an_x_darnlink_key_matches(tmp_path):
+    files = {"schemas/gen.schema.json": json.dumps({"$schema": "https://json-schema.org/draft/2020-12/schema",
+                                                    "x-darnlink": {"uuid": OTHER}, "type": "object"})}
+    findings, _ = _run(tmp_path, [(f"{BASE}/schemas/gen.schema.json", OTHER),
+                                  (f"{BASE}/schemas/gen.schema.json", H1)], files=files)
+    assert [f.kind for f in findings] == ["web_ok", "web_mismatch"]

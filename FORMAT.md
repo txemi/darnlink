@@ -106,6 +106,13 @@ keys, not identities.
   `$id` (`https://github.com/txemi/darnlink/schemas/v1/darnlink_types#/$defs/DarnlinkAnchor`), a local
   copy whose own `$id` is that one, or `#/$defs/DarnlinkAnchor` in the same document. A schema named by
   a URL, a `file:` or a `urn:` is not local.
+- **JSON** whose root object holds the reserved key `x-darnlink` with an object `{"uuid": …}`: that uuid
+  anchors the whole file. It is for a JSON file that cannot name a local schema, such as a generated
+  JSON Schema whose `$schema` is the metaschema; a key below the root means nothing:
+
+  ```json
+  {"$schema": "https://json-schema.org/draft/2020-12/schema", "x-darnlink": {"uuid": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"}}
+  ```
 - **Any other file** (Python, shell, YAML, TOML, Ruby: `#` comments only) whose leading comment lines
   hold a block between two `#---` lines; the `uuid` key of that block anchors the whole file:
 
@@ -119,6 +126,7 @@ keys, not identities.
 ```
 yaml-anchor  := position P of a schema-typed YAML/JSON file whose schema node is $ref DarnlinkAnchor
 code-anchor  := leading "#" comment lines: "#---" NL  "#" ws* "uuid:" ws* UUID NL  "#---"
+json-anchor  := root object member  "x-darnlink": {"uuid": UUID}
 link-to-elem := "[" text "](" path "#" json-pointer ")" ws* "<!--" ws* "uuid:" ws* UUID ws* "-->"
 ```
 
@@ -127,8 +135,8 @@ link-to-elem := "[" text "](" path "#" json-pointer ")" ws* "<!--" ws* "uuid:" w
   repaired like the path when the element moves. An anchor of the whole file takes no fragment.
 - An anchor value must be a canonical lowercase UUID; any other value is reported, not used.
 - The plain top-level `uuid` of a YAML file **without** a typed schema is not a target for Markdown
-  links (such a file often repeats the uuid of the README beside it). A `#---` block whose uuid is also
-  a Markdown file's gives way to that file.
+  links (such a file often repeats the uuid of the README beside it). A `#---` block or an `x-darnlink`
+  key whose uuid is also a Markdown file's gives way to that file.
 - `<!-- darnlink-ignore-file -->` in a code file's leading comment lines takes it out of the graph, as
   in Markdown (§5).
 
@@ -147,7 +155,7 @@ web-link := "[" text "](" url ")" ws* "<!--" ws* "web-uuid:" ws* UUID ws* "-->"
 
 - The destination repository is not recorded in the marker: the URL already names it.
 - The destination's uuid is its whole-file anchor, read with the rules of a local target (§4.2, and
-  frontmatter for a `.md`): for any other file a `#---` block, or a typed whole-file field of a
+  frontmatter for a `.md`): for any other file a `#---` block, an `x-darnlink` key, or a typed whole-file field of a
   YAML/JSON file whose schema path is resolved relative to that file, in the same repository and ref.
   A schema that cannot be read leaves the link unverifiable, not stale.
 - Only an explicit, networked check verifies it (darnlink's opt-in `web-check --online`): GitHub
