@@ -45,7 +45,7 @@ _LEAKY_ENV = (
     "DARNLINK_GATE_WEB", "DARNLINK_GATE_CREATE_README", "DARNLINK_GATE_TOKEN_FILE",
     "DARNLINK_GATE_DANGLING", "DARNLINK_GATE_DANGLING_MAX",
     "DARNLINK_GATE_OWN_WEB_FROM_ORIGIN", "DARNLINK_GATE_OWN_WEB_MAX", "DARNLINK_GATE_OWN_WEB_VERIFIABLE",
-    "DARNLINK_GATE_INCLUDE_MERMAID", "DARNLINK_GATE_REPORT",
+    "DARNLINK_GATE_INCLUDE_MERMAID", "DARNLINK_GATE_REPORT", "DARNLINK_GATE_ROOT",
     # The hand-off to the pinned recipe (test_recipe_handoff.py): none of these may reach a test here.
     "DARNLINK_GATE_HANDOFF_DONE", "DARNLINK_GATE_RECIPE_BASE", "DARNLINK_GATE_CACHE",
     "DARNLINK_GATE_SYSTEM_CACHE", "DARNLINK_GATE_PS1_SHA256",
@@ -1247,3 +1247,74 @@ def test_no_report_env_writes_no_file(sandbox, tmp_path):
     r = run({"ref": "x", "mode": "check"})
     assert r.returncode == 0, r.stderr
     assert sorted(p.name for p in repo.iterdir()) == sorted(before)
+
+
+# --- DARNLINK_GATE_ROOT: gate a subfolder as if it were the repository root ------------------------
+
+def _nested_project(sandbox) -> tuple[Path, Path]:
+    """An outer repo with a project in `sub/` that carries its own config; each has old debt committed."""
+    repo, run = sandbox
+    (repo / "sub").mkdir()
+    (repo / "sub" / "darnlink-gate.json").write_text(json.dumps({"dangling": "added-lines", "scope": "staged"}))
+    (repo / "sub" / "doc.md").write_text(f"---\nuuid: {U}\n---\n\n# doc\n\n[old debt](gone.md)\n")
+    (repo / "outer.md").write_text("# outer\n")
+    _commit(repo, "base")
+    return repo, repo / "sub"
+
+
+def _run_at_root(repo: Path, sandbox_run, gate_root: str | None) -> subprocess.CompletedProcess:
+    """Run the recipe from the outer repo's top level, with DARNLINK_GATE_ROOT set or not (the outer
+    config is written by `sandbox_run`, which needs one; the subfolder keeps its own)."""
+    extra = {"DARNLINK_GATE_ROOT": gate_root} if gate_root is not None else None
+    return sandbox_run({}, extra_env=extra)
+
+
+def test_gate_root_judges_the_staged_files_of_the_subfolder_with_its_own_config(sandbox):
+    """With the variable, the subfolder's config (added-lines, staged) judges the subfolder's staged
+    files, named relative to it: a dead link the commit adds there is blocked."""
+    repo, run = sandbox
+    _, sub = _nested_project(sandbox)
+    (sub / "doc.md").write_text((sub / "doc.md").read_text() + "\n[brand new](never_existed.md)\n")
+    _git(repo, "add", "sub/doc.md")
+
+    r = _run_at_root(repo, run, "sub")
+
+    out = r.stdout + r.stderr
+    assert r.returncode != 0, out
+    assert "never_existed.md" in out
+    assert "gone.md" not in out
+
+
+def test_gate_root_ignores_what_is_staged_outside_the_subfolder(sandbox):
+    """A dead link added OUTSIDE the gated folder is none of its business."""
+    repo, run = sandbox
+    _nested_project(sandbox)
+    (repo / "outer.md").write_text("# outer\n[brand new](never_existed.md)\n")
+    _git(repo, "add", "outer.md")
+
+    r = _run_at_root(repo, run, "sub")
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "never_existed.md" not in (r.stdout + r.stderr)
+
+
+def test_gate_root_absolute_path_works_too(sandbox):
+    repo, run = sandbox
+    _, sub = _nested_project(sandbox)
+    (sub / "doc.md").write_text((sub / "doc.md").read_text() + "\n[brand new](never_existed.md)\n")
+    _git(repo, "add", "sub/doc.md")
+
+    r = _run_at_root(repo, run, str(sub))
+
+    assert r.returncode != 0, r.stdout + r.stderr
+
+
+def test_gate_root_that_is_not_a_directory_is_a_usage_error(sandbox):
+    repo, run = sandbox
+    _nested_project(sandbox)
+
+    r = _run_at_root(repo, run, "no_such_folder")
+
+    assert r.returncode == 1
+    assert "DARNLINK_GATE_ROOT" in r.stderr
+

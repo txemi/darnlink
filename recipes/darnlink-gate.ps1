@@ -35,6 +35,20 @@ $ErrorActionPreference = "Stop"
 $root = & { $ErrorActionPreference = 'Continue'; git rev-parse --show-toplevel 2>$null }
 if (-not $root) { $root = (Get-Location).Path }
 $root = $root.Trim()
+# DARNLINK_GATE_ROOT=<dir> (absolute, or relative to the git top level): gate THAT folder as if it were
+# the repository root, as the bash recipe does. `git diff --cached` then runs with `--relative`. Unset,
+# nothing changes.
+$script:stagedRelative = ''
+if ($env:DARNLINK_GATE_ROOT) {
+  $gateRoot = $env:DARNLINK_GATE_ROOT
+  if (-not [IO.Path]::IsPathRooted($gateRoot)) { $gateRoot = Join-Path $root $gateRoot }
+  if (-not (Test-Path -LiteralPath $gateRoot -PathType Container)) {
+    [Console]::Error.WriteLine("darnlink-gate: DARNLINK_GATE_ROOT=$($env:DARNLINK_GATE_ROOT) is not a directory")
+    exit 1
+  }
+  $root = (Resolve-Path -LiteralPath $gateRoot).Path
+  $script:stagedRelative = ' --relative'
+}
 Set-Location -LiteralPath $root
 # Set-Location does not move the PROCESS cwd, and [IO.Path]::GetFullPath resolves against that one:
 # without this, a relative finding path from a run started in a subfolder would miss the staged set.
@@ -757,7 +771,7 @@ function Quote-NativeArg([string]$text) {
   return '"' + $t + '"'
 }
 function Get-StagedMarkdown {
-  $r = Invoke-GitText 'diff --cached -z --name-only --diff-filter=ACMR -- "*.md"' 'git diff --cached'
+  $r = Invoke-GitText ('diff --cached -z --name-only' + $script:stagedRelative + ' --diff-filter=ACMR -- "*.md"') 'git diff --cached'
   if ($r.Failure) { $script:stagedListFailure = $r.Failure }
   return @($r.Out.Split([char]0) | Where-Object { $_ })
 }
