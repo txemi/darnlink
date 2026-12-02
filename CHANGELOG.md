@@ -6,6 +6,8 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.38.0] — 2026-12-02
+
 ### Added
 
 - **A composite GitHub Action for the link gate: `uses: txemi/darnlink/recipes@<tag>`.** The Actions
@@ -1665,7 +1667,8 @@ First public release.
 - Ships a [pre-commit](https://pre-commit.com/) hook (`darnlink`, `darnlink-repair`).
 - Format specification: [FORMAT.md](FORMAT.md) <!-- uuid: 9052d864-2a45-4ed4-8725-d8a394e7a7ef -->.
 
-[Unreleased]: https://github.com/txemi/darnlink/compare/v0.37.1...HEAD
+[Unreleased]: https://github.com/txemi/darnlink/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/txemi/darnlink/compare/v0.37.1...v0.38.0
 [0.37.1]: https://github.com/txemi/darnlink/compare/v0.37.0...v0.37.1
 [0.37.0]: https://github.com/txemi/darnlink/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/txemi/darnlink/compare/v0.35.0...v0.36.0
