@@ -1,4 +1,4 @@
-"""A NUL in a path gives the same answer on every system (fila 35 of txnet1's schemas gate, frente 73b8a790).
+"""A NUL in a path gives the same answer on every system.
 
 `resolve()` raises on a NUL on Linux and takes it without raising on Windows with Python 3.13, so any code
 that resolves before looking at the NUL answers differently on each: on Linux the three places below crashed
