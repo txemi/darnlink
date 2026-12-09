@@ -102,3 +102,13 @@ def test_web_ref_online_reads_each_url_once(tmp_path, capsys, monkeypatch):
                                               encoding="utf-8")
     rc, _ = _run(root, capsys, "--online")
     assert rc == 0 and len(calls) == 1
+
+
+def test_summary_line_unchanged_without_url_refs(tmp_path, capsys):
+    """A run with no URL references prints the same summary line as before (no "unverified remote" suffix)."""
+    from darnlink import yaml_refs
+    rc = yaml_refs.run_cli([str(tmp_path)])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "unverified remote" not in out
+    assert out.rstrip().endswith("0 broken")

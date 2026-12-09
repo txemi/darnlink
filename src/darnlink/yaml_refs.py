@@ -892,5 +892,6 @@ def run_cli(argv: List[str]) -> int:
             print(f"{f.kind.upper():<12} {f.file}#{f.pointer}  {f.link}  ({f.detail}){extra}")
         print(f"darnlink yaml-refs: {stats['references']} references in {stats['with_schema']} YAML files with a "
               f"local schema ({stats['yaml_files']} scanned): {stats['ok']} ok, {len(repaired)} repaired, "
-              f"{len(filled)} filled, {len(failing)} broken, {unverified} unverified remote")
+              f"{len(filled)} filled, {len(failing)} broken"
+              + (f", {unverified} unverified remote" if unverified else ""))  # unchanged line when there are none
     return 2 if failing else 0

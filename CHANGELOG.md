@@ -11,7 +11,7 @@ All notable changes to darnlink are documented here. The format is based on
 - **`yaml-refs` no longer calls a web-URL reference `ok` without looking at it.** A `{link, uuid}` whose link is
   an http(s) URL was reported `ok` unchecked, so an invented uuid passed. Now, offline, it is
   `unverified-remote`: listed and counted apart (`unverified_remote` in `--json` stats, "N unverified remote" in the
-  summary), and not a failure, so existing gates stay green. With the new `--online` (and `--forgejo`, as in
+  summary, only when N > 0, so the line of a run without them is unchanged), and not a failure, so existing gates stay green. With the new `--online` (and `--forgejo`, as in
   `web-check`) the target is fetched with the `web-check` machinery (`weblinks.RemoteAnchorChecker`: same URL parsing,
   fetcher, anchor reading and classification) and the reference is `ok`, `remote-mismatch` (the target does not carry
   the uuid, or is gone: exit 2) or `remote-unreachable` (could not be read: reported, exit unchanged, like
