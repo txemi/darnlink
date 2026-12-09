@@ -185,8 +185,12 @@ def _git(cwd: Path, *args: str) -> Optional[str]:
     env = {k: v for k, v in os.environ.items()
            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
     try:
+        # surrogateescape: git prints names as raw bytes, and an archive can hold one that is not
+        # UTF-8 (a Latin-1 e-acute). Strict decoding raised UnicodeDecodeError, which is not a
+        # SubprocessError, and took the whole scan down. The escaped str maps back to the same
+        # bytes on disk, so the path still resolves.
         r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True,
-                           timeout=30, env=env)
+                           encoding="utf-8", errors="surrogateescape", timeout=30, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
     return r.stdout if r.returncode == 0 else None

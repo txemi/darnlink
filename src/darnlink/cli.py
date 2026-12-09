@@ -775,7 +775,8 @@ def _own_repo(root: Path, default_branch: Optional[str] = None,
     def _git(*args: str) -> Optional[str]:
         try:
             out = subprocess.run(["git", "-C", str(root), *args], stdin=subprocess.DEVNULL,
-                                 capture_output=True, text=True, timeout=10, env=env)
+                                 capture_output=True, text=True, encoding="utf-8",
+                                 errors="surrogateescape", timeout=10, env=env)
         except (OSError, subprocess.SubprocessError):
             return None
         return out.stdout.strip() if out.returncode == 0 else None

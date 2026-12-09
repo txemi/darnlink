@@ -832,7 +832,8 @@ def _esta_versionado(root: "Path", ruta: str) -> bool:
            if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
     try:
         r = subprocess.run(["git", "-C", str(root), "ls-files", "--error-unmatch", "--", ruta],
-                           capture_output=True, text=True, timeout=10, env=env)
+                           capture_output=True, text=True, encoding="utf-8",
+                           errors="surrogateescape", timeout=10, env=env)
     except (OSError, subprocess.SubprocessError):
         return False
     return r.returncode == 0
