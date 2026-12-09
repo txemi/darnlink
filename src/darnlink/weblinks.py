@@ -1211,3 +1211,40 @@ def check_web_links_online(
             pieces.append(content[cursor:])
             edits[f] = "".join(pieces)
     return findings, edits
+
+
+class RemoteAnchorChecker:
+    """Verify, online, that ONE web URL carries ONE uuid: the single-link core of `check_web_links_online`,
+    for callers that do not walk Markdown (`darnlink yaml-refs --online`). It uses the same URL parsing, fetcher,
+    per-URL cache, anchor reading (`_destination_anchors`) and classification (`_classify`) as `web-check`, so both
+    commands agree on what "the destination carries this uuid" means."""
+
+    def __init__(self, fetcher: Optional[Fetcher] = None, token: Optional[str] = None,
+                 forgejo: Sequence[ForgejoServer] = (), forgejo_token: Optional[str] = None) -> None:
+        fetcher = fetcher or default_fetcher   # looked up at call time, so a test can replace it
+        self._fetcher = fetcher
+        self._token = token
+        self._forgejo = forgejo
+        self._forgejo_token = forgejo_token
+        self._cache: Dict[str, Tuple[int, Optional[str]]] = {}
+        self._anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}
+        self._schemas = _RemoteSchemas(fetcher)
+
+    def check(self, href: str, uuid: str, source: Path) -> Optional[WebFinding]:
+        """The `WebFinding` for `{link: href, uuid}` found in `source`; None when `href` is not a file URL this
+        run can fetch (not GitHub, and not on a declared Forgejo server): nothing was checked."""
+        gu = parse_github_url(href, self._forgejo)
+        if gu is None:
+            return None
+        link_token = self._forgejo_token if gu.forge is not None else self._token
+        if href not in self._cache:
+            self._cache[href] = self._fetcher(gu, link_token)
+        status, text = self._cache[href]
+        dest_fm_status, dest_uuid = None, None
+        if status == 200 and text is not None:
+            if href not in self._anchors:
+                self._anchors[href] = _destination_anchors(gu, text, link_token, self._schemas)
+            dest_fm_status, uuids = self._anchors[href]
+            dest_uuid = uuid if uuid in uuids else (uuids[0] if uuids else None)
+        link = WebLink(text="", href=href, uuid=uuid, start=0, end=0)
+        return _classify(link, gu, status, dest_uuid, bool(link_token), source, dest_fm_status=dest_fm_status)

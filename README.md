@@ -165,12 +165,19 @@ alone, but keep anchoring to me) and `<!-- darnlink-ignore-file -->` (drop me fr
 
 ### Experimental: references in YAML files (`darnlink yaml-refs`)
 
-`darnlink yaml-refs [path] [--exclude NAME]... [--write] [--json]` does the same for structured data:
+`darnlink yaml-refs [path] [--exclude NAME]... [--write] [--json] [--online [--forgejo URL]...]` does the same for structured data:
 a `{uuid, link}` mapping in a YAML file, at a position its JSON Schema (named by the
 `# yaml-language-server: $schema=…` modeline) declares as a `$ref` to `DarnlinkRef` or to a
 `ref.schema.json`. Only those positions are checked; a mapping that merely looks like a reference is
 never touched. Exit code 0 when every reference is correct, 2 when one is broken or a file cannot be
 read. The module docstring of `darnlink.yaml_refs` lists its known limits.
+
+**A reference whose `link` is a web URL is never `ok` unseen.** Offline it is `unverified-remote`: listed and
+counted apart, and not a failure. With `--online` (the only option that uses the network; `$GITHUB_TOKEN`,
+and `--forgejo` plus `$FORGEJO_TOKEN` for a self-hosted server, exactly as in `web-check`) the target is fetched and
+the reference becomes `ok`, `remote-mismatch` (the target does not carry the uuid or is gone: exit 2) or
+`remote-unreachable` (could not be read: reported, exit code unchanged). Only whole-file anchors are verified
+remotely; a link with a `#/pointer` fragment stays `unverified-remote`.
 
 **Typed anchors outside Markdown are link targets too** (feature 020): a `DarnlinkAnchor` position in a
 YAML file (modeline) or a JSON file (`$schema` key) with a local schema, and the `uuid` of a block

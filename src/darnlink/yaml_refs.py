@@ -27,8 +27,10 @@ the path. An anchor that is not a lowercase canonical uuid is reported `invalid-
 Each reference is then judged like a robust Markdown link:
 correct, repairable (the uuid lives elsewhere: the new relative path is proposed, and written with
 `--write`), conflicting (the path still names an existing file that is not the uuid's), unresolvable
-or ambiguous. A `link` that is a web URL is not checked here (a `DarnlinkWebRef` may point to
-another repository).
+or ambiguous. A `link` that is a web URL (a `DarnlinkWebRef` may point to another repository) is never
+`ok` unseen: offline it is `unverified-remote` (reported, not a failure); with `--online` the target is fetched with
+the `web-check` machinery and the reference is `ok`, `remote-mismatch` (the target does not carry the uuid: a
+failure) or `remote-unreachable` (could not be read: reported, not a failure, like `web_unverifiable`).
 
 A reference with a `link` and no `uuid` key (step 3) is `fillable` when the link names a file with exactly one
 candidate anchor: the element its JSON Pointer fragment names or, without one, the file's own anchor (and, when the
@@ -74,6 +76,15 @@ _MODELINE = re.compile(r"^#\s*yaml-language-server:\s*\$schema=(\S+)")
 OK, REPAIR, CONFLICT, UNRESOLVABLE, AMBIGUOUS, MALFORMED, NO_SCHEMA, UNREADABLE, INVALID_ANCHOR, FILLABLE = (
     "ok", "repair", "conflict", "unresolvable", "ambiguous", "malformed", "unreadable-schema", "unreadable-yaml",
     "invalid-anchor", "fillable")
+
+#: A `{link, uuid}` whose link is a web URL (a `DarnlinkWebRef` may point to another repository).
+#: `unverified-remote`: not looked at (offline run, or a URL no declared forge recognises). Reported, never a failure.
+#: `remote-mismatch`: fetched, and the target does not carry that uuid (or is gone). A failure.
+#: `remote-unreachable`: could not be read (network, HTTP, no token). Reported, never a failure: like `web-check`'s
+#: `web_unverifiable`, "could not tell" must not turn a gate red on a flaky network.
+UNVERIFIED_REMOTE, REMOTE_MISMATCH, REMOTE_UNREACHABLE = "unverified-remote", "remote-mismatch", "remote-unreachable"
+#: Findings that are reported but do not fail the run.
+NON_FAILING = frozenset({UNVERIFIED_REMOTE, REMOTE_UNREACHABLE})
 
 #: What `_load_yaml` returns for a file it cannot read. Not None: an empty file loads as None and is readable.
 UNREADABLE_DOC = object()
@@ -481,8 +492,10 @@ def _probe(link: str, yaml_file: Path) -> Optional[Tuple[Path, bool]]:
         return None
 
 
-def judge(value: object, yaml_file: Path, index: TargetIndex, root: Path) -> Tuple[str, str, str, str, str]:
+def judge(value: object, yaml_file: Path, index: TargetIndex, root: Path,
+          remote=None) -> Tuple[str, str, str, str, str]:
     """(kind, link, uuid, detail, new_link) for one reference value. `root` only shortens the paths in `detail`.
+    `remote` is a `weblinks.RemoteAnchorChecker` (`--online`); without one a web link is `unverified-remote`.
     For a `fillable` reference, `uuid` is the one to write."""
     if isinstance(value, dict) and "uuid" not in value and isinstance(value.get("link"), str) and value["link"].strip():
         return _judge_missing_uuid(value["link"], yaml_file, index, root)
@@ -493,7 +506,7 @@ def judge(value: object, yaml_file: Path, index: TargetIndex, root: Path) -> Tup
         return MALFORMED, value["link"], value["uuid"], "empty link or uuid", ""
     link, uuid = value["link"], value["uuid"].strip()
     if is_web_href(link):
-        return OK, link, uuid, "web link: not checked here", ""
+        return _judge_web(link, uuid, yaml_file, root, remote)
     if index.is_ambiguous(uuid):
         return AMBIGUOUS, link, uuid, "uuid is declared by more than one file", ""
     target = index.get(uuid)
@@ -522,6 +535,26 @@ def judge(value: object, yaml_file: Path, index: TargetIndex, root: Path) -> Tup
     new_frag = pointer_fragment(want) if element else want
     new_path = yaml_link_path(relative_link(target, yaml_file))
     return REPAIR, link, uuid, f"target moved to {where}", f"{new_path}#{new_frag}" if new_frag else new_path
+
+
+def _judge_web(link: str, uuid: str, yaml_file: Path, root: Path, remote) -> Tuple[str, str, str, str, str]:
+    """A reference whose link is a web URL: never `ok` without having looked at the target."""
+    if remote is None:
+        return UNVERIFIED_REMOTE, link, uuid, "web link: not verified (run with --online to fetch the target)", ""
+    _, fragment = split_fragment(link)
+    if fragment.startswith("/"):
+        # an element anchor (`#/hosts/3`): the remote reading only knows whole-file anchors
+        return UNVERIFIED_REMOTE, link, uuid, "web link to one element of a file: only whole-file anchors are " \
+                                              "verified remotely", ""
+    found = remote.check(link.split("#", 1)[0], uuid, yaml_file)
+    if found is None:
+        return UNVERIFIED_REMOTE, link, uuid, "web link is not a GitHub file URL nor on a server declared " \
+                                              "with --forgejo: nothing was fetched", ""
+    if found.kind == "web_ok":
+        return OK, link, uuid, "", ""
+    if found.kind in ("web_mismatch", "web_not_found"):
+        return REMOTE_MISMATCH, link, uuid, found.detail, ""
+    return REMOTE_UNREACHABLE, link, uuid, found.detail, ""
 
 
 def _judge_missing_uuid(link: str, yaml_file: Path, index: TargetIndex, root: Path) -> Tuple[str, str, str, str, str]:
@@ -704,16 +737,17 @@ def _rewrite_is_exact(original: str, text: str, written: List[RefFinding]) -> bo
     return before == after
 
 
-def plan(root: Path, excludes: set[str] = DEFAULT_EXCLUDES) -> Tuple[List[RefFinding], Dict[str, int]]:
-    """Check every typed reference under `root`. Returns (findings that are not `ok`, counters).
+def plan(root: Path, excludes: set[str] = DEFAULT_EXCLUDES, remote=None) -> Tuple[List[RefFinding], Dict[str, int]]:
+    """Check every typed reference under `root`. Returns (findings that are not `ok`, counters). `remote` is a
+    `weblinks.RemoteAnchorChecker` that verifies web links online; without it they are `unverified-remote`.
     A modeline that names a local schema which cannot be read is a finding too: otherwise a gate would pass
     green having checked nothing."""
     from .paths import resolve_cache
     with resolve_cache():
-        return _plan(root.resolve(), excludes)
+        return _plan(root.resolve(), excludes, remote)
 
 
-def _plan(root: Path, excludes: set[str]) -> Tuple[List[RefFinding], Dict[str, int]]:
+def _plan(root: Path, excludes: set[str], remote=None) -> Tuple[List[RefFinding], Dict[str, int]]:
     files = list(iter_yaml_files(root, excludes))
     docs = {p: _load_yaml(p) for p in files}
     schemas: Dict[Path, Optional[dict]] = {}
@@ -780,7 +814,7 @@ def _plan(root: Path, excludes: set[str]) -> Tuple[List[RefFinding], Dict[str, i
     for path, rel, schema, recognizer in checked:
         for pointer, value in ref_positions(docs[path], schema, recognizer):
             stats["references"] += 1
-            kind, link, uuid, detail, new = judge(value, path, index, root)
+            kind, link, uuid, detail, new = judge(value, path, index, root, remote)
             if kind == OK:
                 stats["ok"] += 1
             else:
@@ -790,7 +824,9 @@ def _plan(root: Path, excludes: set[str]) -> Tuple[List[RefFinding], Dict[str, i
 
 def run_cli(argv: List[str]) -> int:
     """`darnlink yaml-refs [ROOT] [--exclude NAME]... [--write] [--json]`.
-    rc 0: every reference is correct (or was repaired with --write); 2: some reference is broken; 1: usage."""
+    rc 0: every reference is correct (or was repaired with --write), apart from web links that could not be
+    verified (`unverified-remote`, `remote-unreachable`: reported, not failures); 2: some reference is broken
+    (including `remote-mismatch`); 1: usage."""
     ap = argparse.ArgumentParser(prog="darnlink yaml-refs",
                                  description="check (and with --write, repair) typed {uuid, link} references in YAML "
                                              "files, at the positions their JSON Schema declares as DarnlinkRef")
@@ -798,6 +834,12 @@ def run_cli(argv: List[str]) -> int:
     ap.add_argument("--exclude", action="append", default=[], help="directory name or glob to skip (repeatable)")
     ap.add_argument("--write", action="store_true", help="rewrite repairable links in place")
     ap.add_argument("--json", action="store_true", help="machine-readable output")
+    ap.add_argument("--online", action="store_true",
+                    help="fetch the target of each web-URL reference and verify it carries the uuid "
+                         "(the only option that uses the network; tokens: $GITHUB_TOKEN, $FORGEJO_TOKEN)")
+    ap.add_argument("--forgejo", action="append", default=[], metavar="URL[,URL...]",
+                    help="a self-hosted Forgejo instance whose file URLs are verified like GitHub's, as in "
+                         "`web-check --forgejo` (needs --online; repeatable)")
     try:
         args = ap.parse_args(argv)
     except SystemExit as e:
@@ -807,7 +849,20 @@ def run_cli(argv: List[str]) -> int:
         print(f"darnlink yaml-refs: not a directory: {root}", file=sys.stderr)
         return 1
     excludes = set(DEFAULT_EXCLUDES) | set(args.exclude)
-    findings, stats = plan(root, excludes)
+    if args.forgejo and not args.online:
+        print("darnlink yaml-refs: --forgejo requires --online (it only changes what is fetched)", file=sys.stderr)
+        return 1
+    remote = None
+    if args.online:
+        from .weblinks import RemoteAnchorChecker, parse_forgejo_servers
+        try:
+            forgejo = parse_forgejo_servers(args.forgejo)
+        except ValueError as e:
+            print(f"darnlink yaml-refs: --forgejo: {e}", file=sys.stderr)
+            return 1
+        remote = RemoteAnchorChecker(token=os.environ.get("GITHUB_TOKEN") or None, forgejo=forgejo,
+                                     forgejo_token=(os.environ.get("FORGEJO_TOKEN") or None) if forgejo else None)
+    findings, stats = plan(root, excludes, remote)
     repaired: List[RefFinding] = []
     filled: List[RefFinding] = []
     if args.write:
@@ -820,6 +875,9 @@ def run_cli(argv: List[str]) -> int:
                 left = apply(root.resolve() / rel, items)
                 done += [f for f in items if f not in left]
         findings = [f for f in findings if f not in repaired and f not in filled]
+    failing = [f for f in findings if f.kind not in NON_FAILING]
+    unverified = len(findings) - len(failing)
+    stats["unverified_remote"] = unverified
     if args.json:
         print(json.dumps({"stats": stats, "findings": [asdict(f) for f in findings],
                           "repaired": [asdict(f) for f in repaired], "filled": [asdict(f) for f in filled]},
@@ -834,5 +892,6 @@ def run_cli(argv: List[str]) -> int:
             print(f"{f.kind.upper():<12} {f.file}#{f.pointer}  {f.link}  ({f.detail}){extra}")
         print(f"darnlink yaml-refs: {stats['references']} references in {stats['with_schema']} YAML files with a "
               f"local schema ({stats['yaml_files']} scanned): {stats['ok']} ok, {len(repaired)} repaired, "
-              f"{len(filled)} filled, {len(findings)} broken")
-    return 2 if findings else 0
+              f"{len(filled)} filled, {len(failing)} broken"
+              + (f", {unverified} unverified remote" if unverified else ""))  # unchanged line when there are none
+    return 2 if failing else 0
