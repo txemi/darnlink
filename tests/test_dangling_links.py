@@ -7,6 +7,8 @@ two apart. This feature names the second case.
 
 Report-only: nothing is ever written in response to a `dangling` finding (FR-042).
 """
+import sys
+import pytest
 from pathlib import Path
 
 from darnlink.report import Kind
@@ -488,6 +490,7 @@ def test_a_tracked_file_deleted_from_a_full_checkout_is_still_dangling(tmp_path)
     assert found == ["big/report.pdf", "never.pdf"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names are Unicode: a non-UTF-8 name cannot exist")
 def test_a_sparse_index_with_a_non_utf8_file_name_does_not_crash(tmp_path):
     """A tracked name that is not UTF-8 (a Latin-1 e-acute, as in old music archives) must not crash the scan.
 
