@@ -486,3 +486,27 @@ def test_a_tracked_file_deleted_from_a_full_checkout_is_still_dangling(tmp_path)
     (repo / "big" / "report.pdf").unlink()
     found = sorted(x.detail.split(": ")[1] for x in _dangling(plan_robustify(repo)))
     assert found == ["big/report.pdf", "never.pdf"]
+
+
+def test_a_sparse_index_with_a_non_utf8_file_name_does_not_crash(tmp_path):
+    """A tracked name that is not UTF-8 (a Latin-1 e-acute, as in old music archives) must not crash the scan.
+
+    `git ls-files -t -z` prints the raw bytes of every name in the index. Decoded as strict UTF-8, one
+    such name raised UnicodeDecodeError and took the whole `check` down (musica, 2026-12-09).
+    """
+    import os
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.invalid")
+    _git(repo, "config", "user.name", "t")
+    _w(repo / "doc.md", f"---\nuuid: {U_A}\n---\n\n[song](big/song.mp3)\n[gone](never.pdf)\n")
+    (repo / "big").mkdir()
+    (repo / "big" / "song.mp3").write_text("binary\n", encoding="utf-8")
+    with open(os.path.join(os.fsencode(repo / "big"), b"Namast\xe9.mp3"), "wb") as fh:
+        fh.write(b"binary\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    _git(repo, "sparse-checkout", "set", "--no-cone", "/*", "!/big/**")
+    found = _dangling(plan_robustify(repo))
+    assert [x.detail.split(": ")[1] for x in found] == ["never.pdf"]
