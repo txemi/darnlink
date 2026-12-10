@@ -6,6 +6,15 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.41.1] — 2026-12-10
+
+### Fixed
+
+- **A sparse checkout with a file name that is not valid UTF-8 no longer crashes `check`.** git prints index
+  names as raw bytes, and strict decoding raised `UnicodeDecodeError` while reading the skip-worktree paths, which
+  took the whole scan down. git path output is now decoded with `errors="surrogateescape"`, which maps back to the
+  same bytes on disk. The test for it is skipped on Windows, where such a name cannot exist.
+
 ## [0.41.0] — 2026-12-09
 
 ### Added
