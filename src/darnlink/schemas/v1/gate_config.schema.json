@@ -119,7 +119,7 @@
       "description": "Fail when darnlink cannot run (network, PyPI). Turn it on in CI."
     },
     "forgejo_web": {
-      "description": "Self-hosted Forgejo instances, scheme://host[:port] (needs web).",
+      "description": "Self-hosted Forgejo instances, scheme://host[:port]; a match-only: name is recognised, never fetched (needs web).",
       "items": {
         "minLength": 1,
         "type": "string"

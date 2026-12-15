@@ -759,3 +759,106 @@ def test_a_redirect_between_declared_names_keeps_the_token():
         assert seen == ["token SECRET"]
     finally:
         source.shutdown(); target.shutdown()
+
+
+# --- match-only names: recognised, never fetched -----------------------------------------------
+# A public name in front of a private server (a CDN or tunnel) is where links get written, but the
+# read-only token must never travel to it. `match-only:` declares exactly that.
+
+PUBLIC = "https://forge.public.example.test"
+SERVER_WITH_PUBLIC = parse_forgejo_servers([f"{TS},{LAN},match-only:{PUBLIC}"])
+FILE_VIA_PUBLIC = f"{PUBLIC}/acme/handbook/src/branch/main/docs/a.md"
+
+
+def test_a_match_only_name_is_kept_apart_from_the_fetchable_ones():
+    (s,) = SERVER_WITH_PUBLIC
+    assert s.bases == (TS, LAN)
+    assert s.match_only == (PUBLIC,)
+    assert s.key == TS
+    assert s.hostnames() == {"forge.example.test", "forge.lan.example.test", "forge.public.example.test"}
+
+
+def test_the_prefix_is_case_insensitive_and_normalised():
+    (s,) = parse_forgejo_servers([f"{TS}, MATCH-ONLY:HTTPS://Forge.Public.Example.Test:443/"])
+    assert s.match_only == (PUBLIC,)
+
+
+@pytest.mark.parametrize("spec", [
+    f"match-only:{PUBLIC}",                    # nothing left to fetch through
+    f"match-only:{PUBLIC},{TS}",               # a fetchable name after a match-only one
+    f"{TS},match-only:",                       # an empty match-only name
+    f"{TS},match-only:forge.public.example.test",  # still needs a scheme
+])
+def test_a_bad_match_only_declaration_is_refused(spec):
+    with pytest.raises(ValueError):
+        parse_forgejo_servers([spec])
+
+
+def test_a_match_only_name_declared_as_fetchable_elsewhere_is_refused():
+    with pytest.raises(ValueError, match="twice"):
+        parse_forgejo_servers([f"{TS},match-only:{PUBLIC}", PUBLIC])
+
+
+def test_a_link_written_with_a_match_only_name_is_recognised():
+    gu = parse_github_url(FILE_VIA_PUBLIC, SERVER_WITH_PUBLIC)
+    assert gu is not None and gu.forge is SERVER_WITH_PUBLIC[0]
+    assert (gu.owner, gu.repo, gu.ref, gu.path) == ("acme", "handbook", "main", "docs/a.md")
+
+
+def test_a_remote_on_a_match_only_name_identifies_the_repo():
+    assert forgejo_identity_of_remote(f"{PUBLIC}/acme/handbook.git", SERVER_WITH_PUBLIC) == \
+        (TS, "acme/handbook")
+
+
+def test_a_link_on_a_match_only_name_is_fetched_through_the_other_names(monkeypatch):
+    tried = []
+
+    def once(gu, token, base=None):
+        tried.append(base)
+        return (-1, None) if base == TS else _with_uuid()
+
+    monkeypatch.setattr(wl, "_fetch_once", once)
+    gu = parse_github_url(FILE_VIA_PUBLIC, SERVER_WITH_PUBLIC)
+    assert wl.default_fetcher(gu, "SECRET", attempts=1, sleep=lambda _s: None) == _with_uuid()
+    assert tried == [TS, LAN]
+
+
+def test_every_fetchable_name_unreachable_never_falls_back_to_a_match_only_one(monkeypatch):
+    tried = []
+    monkeypatch.setattr(wl, "_fetch_once", lambda gu, t, base=None: tried.append(base) or (-1, None))
+    gu = parse_github_url(FILE_VIA_PUBLIC, SERVER_WITH_PUBLIC)
+    assert wl.default_fetcher(gu, "SECRET", attempts=1, sleep=lambda _s: None) == (-1, None)
+    assert PUBLIC not in tried
+    assert tried == [TS, LAN]
+
+
+def test_a_redirect_to_a_match_only_name_does_not_get_the_token():
+    seen = []
+    target = _serve(_recorder(seen))
+    source = _serve(_redirector(f"http://127.0.0.1:{target.server_port}/api/v1/x"))
+    try:
+        servers = parse_forgejo_servers(
+            [f"http://127.0.0.1:{source.server_port},match-only:http://127.0.0.1:{target.server_port}"])
+        gu = parse_github_url(f"http://127.0.0.1:{source.server_port}/o/r/src/branch/main/a.md",
+                              servers)
+        assert wl._fetch_once(gu, "SECRET")[0] == 200
+        assert seen == [None]
+    finally:
+        source.shutdown(); target.shutdown()
+
+
+def test_with_the_private_names_down_a_match_only_name_makes_no_request_at_all(monkeypatch):
+    """The real `_fetch_once` runs; only the network layer is replaced. Every request to a fetchable
+    name fails as unreachable, and any request to the match-only name fails the test outright."""
+    requested = []
+
+    def network(server, req, timeout):
+        requested.append(req.full_url)
+        if req.full_url.startswith(PUBLIC):
+            raise AssertionError(f"a match-only name was fetched: {req.full_url}")
+        raise urllib.error.URLError("unreachable")
+
+    monkeypatch.setattr(wl, "_forgejo_open", network)
+    gu = parse_github_url(FILE_VIA_PUBLIC, SERVER_WITH_PUBLIC)
+    assert wl.default_fetcher(gu, "SECRET", attempts=1, sleep=lambda _s: None) == (-1, None)
+    assert requested and all(u.startswith((TS, LAN)) for u in requested)

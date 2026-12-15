@@ -83,6 +83,13 @@ is that orchestration in one place; a consumer carries only a tiny config + a 3-
   different names for the same server. A name that is unreachable is skipped for the rest of the
   run. A bare host is refused rather than completed with a guessed scheme.
 
+  A name prefixed with **`match-only:`** is recognised but **never fetched**:
+  `"https://forge.example.test,http://forge.lan.example.test:3000,match-only:https://forge.public.example.test"`.
+  Use it for a public name in front of a private server (a CDN or a tunnel): links written with it
+  are verified through the other names, the token never goes to it (a redirect there drops it), and
+  when every other name is unreachable the link is `web_unverifiable`, never fetched publicly.
+  `match-only:` names go after the fetchable ones, and an entry needs at least one fetchable name.
+
   The token is **`FORGEJO_TOKEN`** (or the file in `DARNLINK_GATE_FORGEJO_TOKEN_FILE`, default
   `~/.config/forgejo_token_ro`), sent as `Authorization: token …`. It is never sent to GitHub, and
   `GITHUB_TOKEN` is never sent to a Forgejo. `own_web` owners apply on a declared Forgejo too, and

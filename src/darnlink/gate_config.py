@@ -70,7 +70,8 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "fail_closed": ("flag", "Fail when darnlink cannot run (network, PyPI). Turn it on in CI."),
     "web": ("flag", "mode=max adds a web-check --online pass over cross-repo links."),
     "own_web": ("globs", "Owners you control: their web links without a uuid fail (needs web)."),
-    "forgejo_web": ("globs", "Self-hosted Forgejo instances, scheme://host[:port] (needs web)."),
+    "forgejo_web": ("globs", "Self-hosted Forgejo instances, scheme://host[:port]; a match-only: name "
+                             "is recognised, never fetched (needs web)."),
     "own_web_from_origin": ("flag", "Take the own_web owner from the origin remote."),
     "default_branch": ("branch", "The default branch, to tell a pending link from a broken one."),
     "include_mermaid": ("flag", "Also watch the links in mermaid `click` directives (needs web)."),
