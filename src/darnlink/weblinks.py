@@ -1285,7 +1285,8 @@ def _split_branch_ref(ref: str, path: str, branches: frozenset) -> Tuple[str, st
 
 
 #: Feature 026: a Markdown reference definition, `[id]: href` (optionally `<href>`), at the start of a line.
-_REF_DEF_RE = re.compile(r"^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?P<dest><[^>\n]*>|[^\s<][^\s]*)", re.MULTILINE)
+_REF_DEF_RE = re.compile(r"^[ ]{0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?P<dest><[^>\n]*>|[^\s<][^\s]*)", re.MULTILINE)
+_REF_DEF_TITLE_RE = re.compile(r"[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\))")
 _SAME_LINE_WEB_UUID_RE = re.compile(r"[ \t]*<!--\s*web-uuid:\s*(?P<uuid>[0-9a-fA-F-]{36})\s*-->")
 
 
@@ -1307,14 +1308,25 @@ def _self_link_candidates(content: str, ignore: Sequence[Span]):
     for m in _REF_DEF_RE.finditer(content):
         if _in_spans(m.start(), ignore):
             continue
+        # CommonMark: a definition cannot interrupt a paragraph. The previous line must be blank,
+        # the start of the file, or another definition.
+        if m.start() > 0:
+            prev_start = content.rfind("\n", 0, m.start() - 1) + 1
+            prev = content[prev_start:m.start() - 1]
+            if prev.strip() and not _REF_DEF_RE.match(prev):
+                continue
         dest = m["dest"]
         href = dest[1:-1] if dest.startswith("<") and dest.endswith(">") else dest
         if not href.lower().startswith(("http://", "https://")):
             continue
         hs = m.start("dest") + (1 if dest.startswith("<") else 0)
-        tail = _SAME_LINE_WEB_UUID_RE.match(content, m.end())
+        after = m.end()
+        title = _REF_DEF_TITLE_RE.match(content, after)
+        if title:
+            after = title.end()
+        tail = _SAME_LINE_WEB_UUID_RE.match(content, after)
         anchor = (tail.start(), tail.end(), tail["uuid"]) if tail else None
-        exempt = _TRAILING_OWN_EXEMPT_RE.match(content, tail.end() if tail else m.end()) is not None
+        exempt = _TRAILING_OWN_EXEMPT_RE.match(content, tail.end() if tail else after) is not None
         out.append((href, m.start(), (hs, hs + len(href)), anchor, exempt))
     out.sort(key=lambda c: c[1])
     return out

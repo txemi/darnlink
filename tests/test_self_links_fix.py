@@ -102,7 +102,7 @@ def test_detached_head_rewrites_nothing_without_branch(tmp_path, capsys):
     _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/x.md)\n")
     before = (tmp_path / "a.md").read_bytes()
     code, out, _ = _run(tmp_path, capsys, "--write")
-    assert code == 0 and "skipped: other-branch" in out
+    assert code == 0 and "skipped: no-local-branch" in out
     assert (tmp_path / "a.md").read_bytes() == before
     code, out, _ = _run(tmp_path, capsys, "--write", "--branch", "main")
     assert (tmp_path / "a.md").read_text() == "[x](x.md)\n"
@@ -183,3 +183,43 @@ def test_check_axis_also_reports_reference_definitions(tmp_path, capsys):
     code = main(["check", str(tmp_path), "--json", "--forgejo", FORGE, "--own-repo", SLUG])
     axis = json.loads(capsys.readouterr().out)["self_web_link"]
     assert code == 0 and axis["count"] == 1 and axis["findings"][0]["relative"] == "x.md"
+
+
+def test_reference_definition_title_before_exempt_and_web_uuid(tmp_path, capsys):
+    _repo(tmp_path)
+    href = f"{BASE}/src/branch/main/x.md"
+    _w(tmp_path / "a.md", f'[e]: {href} "T" <!-- darnlink-own-exempt -->\n'
+                          f"[w]: <{href}> 'T' <!-- web-uuid: {UUID} -->\n")
+    _run(tmp_path, capsys, "--write")
+    assert (tmp_path / "a.md").read_text() == (
+        f'[e]: {href} "T" <!-- darnlink-own-exempt -->\n[w]: <x.md> \'T\' <!-- uuid: {UUID} -->\n')
+
+
+def test_ignore_block_is_neither_reported_nor_rewritten(tmp_path, capsys):
+    _repo(tmp_path)
+    link = f"[x]({BASE}/src/branch/main/x.md)"
+    _w(tmp_path / "a.md", f"<!-- gen-start -->\n{link}\n<!-- gen-end -->\n")
+    before = (tmp_path / "a.md").read_bytes()
+    code, out, _ = _run(tmp_path, capsys, "--ignore-block", "gen", "--write")
+    assert "0 link(s)" in out and (tmp_path / "a.md").read_bytes() == before
+
+
+def test_reference_definition_cannot_interrupt_a_paragraph_or_be_a_footnote(tmp_path, capsys):
+    _repo(tmp_path)
+    href = f"{BASE}/src/branch/main/x.md"
+    text = f"text\n[para]: {href}\n\n[^1]: {href}\n"
+    _w(tmp_path / "a.md", text)
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert "0 link(s)" in out and (tmp_path / "a.md").read_text() == text
+    _w(tmp_path / "b.md", f"[a]: {href}\n[b]: {href}\n")
+    _run(tmp_path, capsys, "--write")
+    assert (tmp_path / "b.md").read_text() == "[a]: x.md\n[b]: x.md\n"
+
+
+def test_detached_head_reason_and_note(tmp_path, capsys):
+    _repo(tmp_path)
+    _commit(tmp_path)
+    _git(tmp_path, "checkout", "-q", "--detach")
+    _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/x.md)\n")
+    code, out, err = _run(tmp_path, capsys)
+    assert "(skipped: no-local-branch)" in out and "detached HEAD" in err and "--branch" in err

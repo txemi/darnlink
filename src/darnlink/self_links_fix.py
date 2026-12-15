@@ -12,6 +12,7 @@ from typing import List, Optional, Sequence
 
 #: A finding is skipped, never rewritten, for one of these reasons.
 OTHER_BRANCH = "other-branch"
+NO_LOCAL_BRANCH = "no-local-branch"
 TARGET_MISSING = "target-missing"
 
 
@@ -22,12 +23,12 @@ def _current_branch(top: Path) -> Optional[str]:
     return (_git(top, "symbolic-ref", "--short", "-q", "HEAD") or "").strip() or None
 
 
-def _decide(finding, local: frozenset) -> Optional[str]:
+def _decide(finding, local: frozenset, detached: bool = False) -> Optional[str]:
     """None when the finding is rewritable, else the skip reason."""
     if finding.relative is None or finding.href_span is None:
         return TARGET_MISSING
     if finding.branch not in local:
-        return OTHER_BRANCH
+        return NO_LOCAL_BRANCH if detached else OTHER_BRANCH
     return None
 
 
@@ -65,6 +66,8 @@ def run_cli(argv: List[str]) -> int:
                         help="how this repo is named on every --forgejo server, as in `check`")
     parser.add_argument("--exclude", action="append", default=[], metavar="PATTERN",
                         help="directory-name glob to skip (repeatable)")
+    parser.add_argument("--ignore-block", action="append", default=[], metavar="NAME",
+                        help="leave links inside <!-- NAME-start --> ... <!-- NAME-end --> blocks alone (repeatable)")
     parser.add_argument("--branch", action="append", default=[], metavar="NAME",
                         help="a branch whose links may be rewritten (repeatable). Default: the "
                         "checked-out branch. Links to any other branch are skipped")
@@ -95,17 +98,21 @@ def run_cli(argv: List[str]) -> int:
         print("darnlink: note: self-links is INERT: no git remote points at a --forgejo server "
               "and no --own-repo was given", file=sys.stderr)
     found = find_self_web_links(root, forgejo, identities, repo_root=top, excludes=set(DEFAULT_EXCLUDES) | set(args.exclude),
-                                branches=branches)
+                                branches=branches, block_markers=tuple(args.ignore_block))
+    detached = False
     if args.branch:
         local = frozenset(args.branch)
     else:
         cur = _current_branch(top)
         local = frozenset([cur]) if cur else frozenset()
+        detached = cur is None
+        if detached:
+            print("darnlink: note: detached HEAD: no local branch; pass --branch to rewrite", file=sys.stderr)
 
     rows = []
     by_file: dict = {}
     for f in found:
-        reason = _decide(f, local)
+        reason = _decide(f, local, detached)
         try:
             shown = f.file.resolve().relative_to(root).as_posix()
         except ValueError:

@@ -35,13 +35,14 @@ reads the list, then re-runs it with `--write`.
 - **FR-001**: The command MUST find links exactly as `check` does (feature 024: `find_self_web_links`, with
   the identities of `_self_web_identities`). It adds no recognition rules of its own.
 - **FR-002**: Arguments: `[path]` (default `.`), `--forgejo URL` (repeatable), `--own-repo OWNER/REPO`
-  (same validation as `check`: ASCII, and an error without `--forgejo`), `--exclude`, `--branch NAME`
+  (same validation as `check`: ASCII, and an error without `--forgejo`), `--exclude`, `--ignore-block NAME` (as in `check`), `--branch NAME`
   (repeatable), `--write`, `--json`. Without `--forgejo` it is a usage error (exit 1).
 - **FR-003**: A finding is **rewritable** only when its `relative` is not `null` AND its branch is a local
   one: the `--branch` values when given, otherwise the checked-out branch (`git symbolic-ref`). On a
   detached HEAD there is no local branch, so nothing is rewritable unless `--branch` is given.
 - **FR-004**: Every other finding is skipped, with reason `other-branch` (a link to another branch may point
-  there on purpose) or `target-missing`.
+  there on purpose), `target-missing`, or `no-local-branch` (detached HEAD and no `--branch`; a note on
+  stderr says to pass `--branch`).
 - **FR-005**: Dry-run (default) prints one line per finding, `file:line: <href> -> <relative>` or
   `file:line: <href> (skipped: <reason>)`, then a summary line. It never writes and exits 0 (1 only on a
   usage error).
@@ -61,6 +62,12 @@ reads the list, then re-runs it with `--write`.
   (`[id]: https://…`, optionally `<…>`), so `check` reports what `self-links` would rewrite. Findings
   gain `href_span` / `anchor_span` on the Python object only; the `check` JSON payload is unchanged.
 
+- **FR-012**: A reference definition is recognised only where CommonMark allows one: the previous line is
+  blank, the start of the file or another definition (it cannot interrupt a paragraph), and it is not a
+  footnote definition (`[^1]: url`). An optional title (`"T"`, `'T'`, `(T)`) may sit between the
+  destination and the `darnlink-own-exempt` marker or the `web-uuid` comment; the rewrite covers the URL only.
+  `check`'s `self_web_link` payload now includes these definitions.
+
 ### Edge cases
 
 - **Branch name with `/`**: resolved as in feature 024 from the known branch names.
@@ -73,5 +80,4 @@ reads the list, then re-runs it with `--write`.
 
 - Links to `commit/` or `tag/` refs, and links to other repositories.
 - Re-pointing a link to another branch's copy of the file.
-- Reference definitions with a title on the same line before a `web-uuid` comment.
 - Verifying anything over the network.
