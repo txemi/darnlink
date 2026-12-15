@@ -165,8 +165,48 @@ def _run_robustify(root: Path, write: bool, create_frontmatter: bool, excludes: 
     return 1 if result.invalid or (result.new_content and not write) else 0
 
 
+def _self_web_identities(root: Path, forgejo: Sequence, own_repo: Optional[str]):
+    """Feature 024: how THIS repo is named on each declared server, where its tree starts, and
+    which branch names it knows.
+
+    Returns `(identities, repo_root, branches)`. `identities` is a frozenset of `(server key,
+    "owner/repo" lowercased)`: the `--own-repo` slug on EVERY declared server, plus every git remote
+    (any name, not only `origin`) whose host is one of a declared server's names. The slug exists
+    because in real clones the remote is often a bare IP or an ssh alias that matches no declared
+    web name, which would leave the axis inert. `branches` holds the local and remote-tracking
+    branch names (remote prefix dropped): a URL cannot tell `branch/feat/x/docs/a.md` (branch
+    `feat/x`) from branch `feat` and path `x/docs/a.md`, and these names settle it. Only local git
+    calls: never touches the network."""
+    from .robustify import _git, _git_root
+    from .weblinks import forgejo_identity_of_remote
+    ids: set = set()
+    if own_repo:
+        # ASCII `.lower()`, not `.casefold()`: same hardening as `_pendiente_en_la_rama_por_defecto`.
+        ids.update((srv.key, own_repo.lower()) for srv in forgejo)
+    top = _git_root(root)
+    cwd = top if top is not None else root
+    for line in (_git(cwd, "config", "--get-regexp", r"^remote\..*\.url$") or "").splitlines():
+        _name, _, remote_url = line.partition(" ")
+        ident = forgejo_identity_of_remote(remote_url, forgejo)
+        if ident:
+            ids.add(ident)
+    remotes = set((_git(cwd, "remote") or "").split())
+    branches: set = set()
+    for ref in (_git(cwd, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+                or "").splitlines():
+        if ref.startswith("refs/heads/"):
+            branches.add(ref[len("refs/heads/"):])
+        elif ref.startswith("refs/remotes/"):
+            rest = ref[len("refs/remotes/"):]
+            remote, _, name = rest.partition("/")
+            if remote in remotes and name and name != "HEAD":
+                branches.add(name)
+    return frozenset(ids), (top if top is not None else root), frozenset(branches)
+
+
 def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
-               only: Optional[set] = None, report: Optional[Path] = None) -> int:
+               only: Optional[set] = None, report: Optional[Path] = None,
+               forgejo: Sequence = (), own_repo: Optional[str] = None) -> int:
     """Feature 007: report-only gate. Run BOTH checks (integrity + strict) in one invocation and
     return a distinguishable exit code. Never writes. `--robustify` alone does not catch a broken
     robust link, and plain `darnlink .` does not catch an un-anchored plain link — a gate that runs
@@ -215,6 +255,22 @@ def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
     # so no consumer's gate goes red on the day it upgrades. Whether to gate on it is the recipe's
     # ratchet, once it grows one for this axis; the core just names what it sees.
     abs_local = [f for f in rob.findings if f.kind is Kind.ABSOLUTE_LOCAL_PATH]
+
+    # Self-web-link axis (024): an absolute URL on a declared Forgejo that names a file of THIS repo.
+    # Informational, same FR-049 reasoning as `dangling`: never in `code`. Off without --forgejo (the
+    # payload key stays, count 0, so its shape is stable).
+    self_web: list = []
+    if forgejo:
+        from .weblinks import find_self_web_links
+        identities, repo_top, branches = _self_web_identities(root, forgejo, own_repo)
+        if not identities:
+            print("  note: the self-web-link axis is INERT — this repo has no identity on the declared "
+                  "Forgejo server(s): no git remote points at one of their names and --own-repo "
+                  "OWNER/REPO was not given. Links to this repo will not be recognised.",
+                  file=sys.stderr)
+        else:
+            self_web = find_self_web_links(root, forgejo, identities, repo_root=repo_top, branches=branches,
+                                           block_markers=block_markers, excludes=excludes, only=only)
 
     code = 2 if integrity_fail else (3 if strict_fail else 0)
 
@@ -267,6 +323,14 @@ def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
                           "line": f.line}
                          for f in abs_local],
         },
+        # 024: same non-gating treatment as `dangling`. `relative` is the link it should have been.
+        "self_web_link": {
+            "count": len(self_web),
+            "findings": [{"kind": f.kind, "file": str(f.file), "detail": f.detail, "line": f.line,
+                          "href": f.href, "branch": f.branch, "path": f.path,
+                          "relative": f.relative}
+                         for f in self_web],
+        },
     }
     # `--report FILE`: the same document `--json` prints, written to a file while the text report
     # still goes to stdout. A CI job wants both: the log a human reads and a file a fleet report can
@@ -303,6 +367,9 @@ def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
         if abs_local:
             print(f"  [absolute-local-path] links written as an absolute filesystem path: "
                   f"{len(abs_local)} -> informational (does not affect the exit code)")
+        for f in self_web:
+            print(f"  [self-web-link] {f.file}:{f.line}: {f.detail} "
+                  f"-> informational (does not affect the exit code)")
         for f in repairs + conflicts + unresolved:
             print(f"  [integrity/{f.kind.value}] {f.file}: {f.detail}")
         for p in invalid:
@@ -345,6 +412,15 @@ def _run_check_cli(argv: List[str]) -> int:
                         "What a pre-commit gate needs: 'is what I am committing clean?'")
     parser.add_argument("--only-from", metavar="FILE",
                         help="read --only paths from FILE, one per line ('-' = stdin). Combines with --only.")
+    parser.add_argument("--forgejo", action="append", default=[], metavar="URL[,URL...]",
+                        help="(feature 024) a self-hosted Forgejo instance, same syntax as web-check "
+                             "(repeatable; match-only: names allowed). On `check` it never touches the "
+                             "network: it only lets the self_web_link axis RECOGNISE absolute links to a "
+                             "file of this repo that should have been relative")
+    parser.add_argument("--own-repo", default=None, metavar="OWNER/REPO",
+                        help="(feature 024) how this repo is named on every --forgejo server, for when "
+                             "the git remote is a bare IP or an ssh alias that matches none of the "
+                             "declared names. Compared case-insensitively")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--report", metavar="FILE", type=Path,
                         help="also write the --json document to FILE; stdout keeps the text report "
@@ -367,7 +443,25 @@ def _run_check_cli(argv: List[str]) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     excludes = set(DEFAULT_EXCLUDES) | set(args.exclude)
-    return _run_check(root, excludes, args.json, tuple(args.ignore_block), only=only, report=args.report)
+    from .weblinks import parse_forgejo_servers
+    try:
+        forgejo = parse_forgejo_servers(args.forgejo)
+    except ValueError as e:
+        print(f"error: --forgejo: {e}", file=sys.stderr)
+        return 1
+    own_repo = None
+    if args.own_repo is not None:
+        import re as _re
+        own_repo = args.own_repo.strip()
+        if not _re.fullmatch(r"[^/\s]+/[^/\s]+", own_repo) or not own_repo.isascii():
+            print("error: --own-repo must be ASCII OWNER/REPO", file=sys.stderr)
+            return 1
+        if not forgejo:
+            print("error: --own-repo needs --forgejo (it names this repo on those servers)",
+                  file=sys.stderr)
+            return 1
+    return _run_check(root, excludes, args.json, tuple(args.ignore_block), only=only, report=args.report,
+                      forgejo=forgejo, own_repo=own_repo)
 
 
 #: How many `web_unverifiable` findings the text report lists individually. They are informational

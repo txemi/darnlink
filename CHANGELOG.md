@@ -6,6 +6,19 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`self_web_link`: an absolute web link to a file of the same repository.** A new informational axis of
+  `darnlink check`, beside `dangling` and `absolute_local_path` (`--json` key `self_web_link`, with `count` and
+  `findings`; each finding carries `kind`, `file`, `line`, `detail`, `href`, `branch`, `path` and `relative`, the
+  relative link it should have been, or `null` when the target is not in the working tree). It flags links like
+  `https://forge.example/owner/repo/src/branch/main/docs/x.md` (also `raw/branch/`) on a declared Forgejo that
+  name a file of the repository being scanned. `commit/` and `tag/` links are left alone (pinned on purpose), as
+  are other repositories, `<!-- darnlink-own-exempt -->` links, code spans and `--ignore-block` regions. It never
+  moves `exit_code`. Two new `check` options: `--forgejo URL[,URL...]` (same syntax as `web-check`) switches the
+  axis on and `--own-repo OWNER/REPO` names this repo on those servers, for clones whose remote is a bare IP or an
+  ssh alias; neither touches the network. With `--forgejo` and no identity the axis says on stderr that it is inert.
+
 ## [0.42.0] — 2026-12-15
 
 ### Added
