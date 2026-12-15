@@ -183,18 +183,8 @@ def _self_web_identities(root: Path, forgejo: Sequence, own_repo: Optional[str])
         ids.update(own.forgejo_slugs)
         top = own.root
     if top is None:
-        import subprocess
-        import os as _os
-        env = {k: v for k, v in _os.environ.items()
-               if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")}
-        try:
-            out = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                                 stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                 encoding="utf-8", errors="surrogateescape", timeout=10, env=env)
-            if out.returncode == 0 and out.stdout.strip():
-                top = Path(out.stdout.strip())
-        except (OSError, subprocess.SubprocessError):
-            pass
+        from .robustify import _git_root
+        top = _git_root(root)
     return frozenset(ids), (top if top is not None else root)
 
 
