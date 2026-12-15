@@ -395,6 +395,19 @@ class _CheckArgParser(argparse.ArgumentParser):
         self.exit(1, f"{self.prog}: error: {message}\n")
 
 
+def parse_own_repo(value: Optional[str], forgejo: Sequence):
+    """Validate `--own-repo`, shared by `check` and `self-links`. Returns `(slug or None, error or None)`."""
+    if value is None:
+        return None, None
+    import re as _re
+    own_repo = value.strip()
+    if not _re.fullmatch(r"[^/\s]+/[^/\s]+", own_repo) or not own_repo.isascii():
+        return None, "--own-repo must be ASCII OWNER/REPO"
+    if not forgejo:
+        return None, "--own-repo needs --forgejo (it names this repo on those servers)"
+    return own_repo, None
+
+
 def _run_check_cli(argv: List[str]) -> int:
     """Parse `darnlink check [PATH] [--exclude … --ignore-block … --json]` (report-only: no --write)."""
     parser = _CheckArgParser(
@@ -449,17 +462,10 @@ def _run_check_cli(argv: List[str]) -> int:
     except ValueError as e:
         print(f"error: --forgejo: {e}", file=sys.stderr)
         return 1
-    own_repo = None
-    if args.own_repo is not None:
-        import re as _re
-        own_repo = args.own_repo.strip()
-        if not _re.fullmatch(r"[^/\s]+/[^/\s]+", own_repo) or not own_repo.isascii():
-            print("error: --own-repo must be ASCII OWNER/REPO", file=sys.stderr)
-            return 1
-        if not forgejo:
-            print("error: --own-repo needs --forgejo (it names this repo on those servers)",
-                  file=sys.stderr)
-            return 1
+    own_repo, bad = parse_own_repo(args.own_repo, forgejo)
+    if bad:
+        print(f"error: {bad}", file=sys.stderr)
+        return 1
     return _run_check(root, excludes, args.json, tuple(args.ignore_block), only=only, report=args.report,
                       forgejo=forgejo, own_repo=own_repo)
 
@@ -960,6 +966,9 @@ def _main(argv: Optional[List[str]] = None) -> int:
     if raw and raw[0] == "yaml-refs":  # EXPERIMENTAL: typed {uuid, link} references in YAML data files
         from .yaml_refs import run_cli as _run_yaml_refs_cli
         return _run_yaml_refs_cli(raw[1:])
+    if raw and raw[0] == "self-links":  # feature 026: rewrite self web links to relative
+        from .self_links_fix import run_cli as _run_self_links_cli
+        return _run_self_links_cli(raw[1:])
     if raw and raw[0] == "gate-config":  # warn about what the darnlink-gate.json schema rejects
         from .gate_config import run_cli as _run_gate_config_cli
         return _run_gate_config_cli(raw[1:])

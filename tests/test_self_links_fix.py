@@ -1,0 +1,185 @@
+"""Feature 026 -- `darnlink self-links`: rewrite self web links (feature 024) to relative links.
+
+Dry-run by default; `--write` edits in place. Offline.
+"""
+import json
+import subprocess
+from pathlib import Path
+
+from darnlink.cli import main
+from gitenv import GIT_ENV
+
+FORGE = "https://forge.example"
+SLUG = "owner/repo"
+BASE = f"{FORGE}/{SLUG}"
+UUID = "123e4567-e89b-42d3-a456-426614174000"
+
+
+def _w(p: Path, text: str, newline: str = "\n") -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(text.replace("\n", newline).encode("utf-8"))
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, env=GIT_ENV, capture_output=True)
+
+
+def _repo(tmp_path: Path, branch: str = "main") -> Path:
+    subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True, env=GIT_ENV)
+    _w(tmp_path / "x.md", "# x\n")
+    _w(tmp_path / "docs" / "y.md", "# y\n")
+    return tmp_path
+
+
+def _commit(repo: Path) -> None:
+    _git(repo, "add", "-A")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@example.org", "commit", "-q", "-m", "c")
+
+
+def _run(tmp_path, capsys, *extra, with_forge=True):
+    args = ["self-links", str(tmp_path)]
+    if with_forge:
+        args += ["--forgejo", FORGE, "--own-repo", SLUG]
+    code = main([*args, *extra])
+    cap = capsys.readouterr()
+    return code, cap.out, cap.err
+
+
+def test_dry_run_reports_and_leaves_files_byte_identical(tmp_path, capsys):
+    _repo(tmp_path)
+    _commit(tmp_path)
+    text = f"a\n[x]({BASE}/src/branch/main/x.md)\n"
+    _w(tmp_path / "docs" / "a.md", text)
+    before = (tmp_path / "docs" / "a.md").read_bytes()
+    code, out, _ = _run(tmp_path, capsys)
+    assert code == 0
+    assert f"a.md:2: {BASE}/src/branch/main/x.md -> ../x.md" in out
+    assert "1 rewritable, 0 skipped" in out and "dry-run" in out
+    assert (tmp_path / "docs" / "a.md").read_bytes() == before
+
+
+def test_write_rewrites_only_the_destination(tmp_path, capsys):
+    _repo(tmp_path)
+    _w(tmp_path / "docs" / "a.md",
+       f"[x]({BASE}/src/branch/main/x.md \"title\") and `{BASE}/src/branch/main/x.md`\n")
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0 and "rewrote" in out and "rewrote 1 link(s)" in out
+    assert (tmp_path / "docs" / "a.md").read_text() == \
+        f"[x](../x.md \"title\") and `{BASE}/src/branch/main/x.md`\n"
+
+
+def test_other_branch_is_skipped(tmp_path, capsys):
+    _repo(tmp_path)
+    _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/dev/x.md)\n")
+    before = (tmp_path / "a.md").read_bytes()
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0 and "(skipped: other-branch)" in out
+    assert (tmp_path / "a.md").read_bytes() == before
+
+
+def test_missing_target_is_skipped(tmp_path, capsys):
+    _repo(tmp_path)
+    _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/nope.md)\n")
+    before = (tmp_path / "a.md").read_bytes()
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0 and "(skipped: target-missing)" in out
+    assert (tmp_path / "a.md").read_bytes() == before
+
+
+def test_branch_option_overrides_current_branch(tmp_path, capsys):
+    _repo(tmp_path)
+    _w(tmp_path / "a.md", f"[d]({BASE}/src/branch/dev/x.md)\n[m]({BASE}/src/branch/main/x.md)\n")
+    code, out, _ = _run(tmp_path, capsys, "--branch", "dev", "--write")
+    assert code == 0
+    assert (tmp_path / "a.md").read_text() == f"[d](x.md)\n[m]({BASE}/src/branch/main/x.md)\n"
+    assert "skipped: other-branch" in out
+
+
+def test_detached_head_rewrites_nothing_without_branch(tmp_path, capsys):
+    _repo(tmp_path)
+    _commit(tmp_path)
+    _git(tmp_path, "checkout", "-q", "--detach")
+    _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/x.md)\n")
+    before = (tmp_path / "a.md").read_bytes()
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0 and "skipped: other-branch" in out
+    assert (tmp_path / "a.md").read_bytes() == before
+    code, out, _ = _run(tmp_path, capsys, "--write", "--branch", "main")
+    assert (tmp_path / "a.md").read_text() == "[x](x.md)\n"
+
+
+def test_web_uuid_comment_becomes_uuid_comment(tmp_path, capsys):
+    _repo(tmp_path)
+    _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/x.md) <!-- web-uuid: {UUID} -->\n"
+                          f"[y]({BASE}/src/branch/main/x.md)\n<!-- web-uuid: {UUID} -->\n")
+    _run(tmp_path, capsys, "--write")
+    assert (tmp_path / "a.md").read_text() == (
+        f"[x](x.md) <!-- uuid: {UUID} -->\n[y](x.md)\n<!-- web-uuid: {UUID} -->\n")
+
+
+def test_reference_definition_is_rewritten(tmp_path, capsys):
+    _repo(tmp_path)
+    _w(tmp_path / "docs" / "a.md",
+       f"see [the x][x]\n\n[x]: {BASE}/src/branch/main/x.md <!-- web-uuid: {UUID} -->\n"
+       f"[y]: <{BASE}/raw/branch/main/docs/y.md#top>\n")
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0
+    assert (tmp_path / "docs" / "a.md").read_text() == (
+        f"see [the x][x]\n\n[x]: ../x.md <!-- uuid: {UUID} -->\n[y]: <y.md#top>\n")
+
+
+def test_identical_hrefs_rewritten_only_where_rewritable(tmp_path, capsys):
+    _repo(tmp_path)
+    href = f"{BASE}/src/branch/main/x.md"
+    _w(tmp_path / "a.md", f"[1]({href})\n`{href}`\n[3]({href})\n")
+    # the middle one is in a code span: not a finding; the two links are both rewritten
+    _run(tmp_path, capsys, "--write")
+    assert (tmp_path / "a.md").read_text() == f"[1](x.md)\n`{href}`\n[3](x.md)\n"
+    _w(tmp_path / "b.md", f"[1]({href})\n[2]({BASE}/src/branch/dev/x.md)\n[3]({href})\n")
+    _w(tmp_path / "docs" / "c.md", f"[1]({href}#s)\n")
+    _run(tmp_path, capsys, "--write")
+    assert (tmp_path / "b.md").read_text() == f"[1](x.md)\n[2]({BASE}/src/branch/dev/x.md)\n[3](x.md)\n"
+    assert (tmp_path / "docs" / "c.md").read_text() == "[1](../x.md#s)\n"
+
+
+def test_crlf_and_bom_preserved(tmp_path, capsys):
+    _repo(tmp_path)
+    p = tmp_path / "a.md"
+    p.write_bytes(b"\xef\xbb\xbf# t\r\n[x](" + f"{BASE}/src/branch/main/x.md".encode() + b")\r\n")
+    _run(tmp_path, capsys, "--write")
+    assert p.read_bytes() == b"\xef\xbb\xbf# t\r\n[x](x.md)\r\n"
+
+
+def test_own_repo_without_forgejo_is_usage_error(tmp_path, capsys):
+    code = main(["self-links", str(tmp_path), "--own-repo", SLUG])
+    assert code == 1 and "--own-repo needs --forgejo" in capsys.readouterr().err
+
+
+def test_non_ascii_own_repo_is_usage_error(tmp_path, capsys):
+    code = main(["self-links", str(tmp_path), "--forgejo", FORGE, "--own-repo", "ownér/repo"])
+    assert code == 1 and "ASCII" in capsys.readouterr().err
+
+
+def test_json_shape(tmp_path, capsys):
+    _repo(tmp_path)
+    _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/x.md#s)\n[d]({BASE}/src/branch/dev/x.md)\n"
+                          f"[n]({BASE}/src/branch/main/nope.md)\n")
+    code, out, _ = _run(tmp_path, capsys, "--json")
+    assert code == 0
+    payload = json.loads(out)
+    assert payload["written"] is False and payload["rewritable"] == 1 and payload["skipped"] == 2
+    rows = payload["findings"]
+    assert [set(r) for r in rows] == [{"file", "line", "href", "relative", "branch", "action", "reason"}] * 3
+    assert rows[0] == {"file": "a.md", "line": 1, "href": f"{BASE}/src/branch/main/x.md#s",
+                       "relative": "x.md#s", "branch": "main", "action": "rewrite", "reason": None}
+    assert (rows[1]["action"], rows[1]["reason"]) == ("skip", "other-branch")
+    assert (rows[2]["action"], rows[2]["reason"], rows[2]["relative"]) == ("skip", "target-missing", None)
+    assert "main/x.md" in (tmp_path / "a.md").read_text()  # --json without --write never writes
+
+
+def test_check_axis_also_reports_reference_definitions(tmp_path, capsys):
+    _w(tmp_path / "x.md", "# x\n")
+    _w(tmp_path / "a.md", f"[x]: {BASE}/src/branch/main/x.md\n")
+    code = main(["check", str(tmp_path), "--json", "--forgejo", FORGE, "--own-repo", SLUG])
+    axis = json.loads(capsys.readouterr().out)["self_web_link"]
+    assert code == 0 and axis["count"] == 1 and axis["findings"][0]["relative"] == "x.md"

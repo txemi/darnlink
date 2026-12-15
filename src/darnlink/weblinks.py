@@ -1257,6 +1257,11 @@ class SelfWebFinding:
     path: str                  # repo-relative target path, percent-DECODED
     relative: Optional[str]    # relative link from the linking file's directory; None if the target is not in the tree
     detail: str
+    # Feature 026: where the destination sits in the file text as `read_text_keep_newlines` returns
+    # it (the href alone: no `<>`, no title), and the same-line `<!-- web-uuid: X -->` comment that
+    # follows the link, as `(start, end, uuid)`. Offsets only mean something for that exact text.
+    href_span: Optional[Tuple[int, int]] = None
+    anchor_span: Optional[Tuple[int, int, str]] = None
 
     @property
     def kind(self) -> str:
@@ -1277,6 +1282,42 @@ def _split_branch_ref(ref: str, path: str, branches: frozenset) -> Tuple[str, st
     if best == ref:
         return ref, path
     return best, full[len(best) + 1:]
+
+
+#: Feature 026: a Markdown reference definition, `[id]: href` (optionally `<href>`), at the start of a line.
+_REF_DEF_RE = re.compile(r"^[ ]{0,3}\[[^\]\n]+\]:[ \t]*(?P<dest><[^>\n]*>|[^\s<][^\s]*)", re.MULTILINE)
+_SAME_LINE_WEB_UUID_RE = re.compile(r"[ \t]*<!--\s*web-uuid:\s*(?P<uuid>[0-9a-fA-F-]{36})\s*-->")
+
+
+def _self_link_candidates(content: str, ignore: Sequence[Span]):
+    """Feature 026: every `(href, start, href_span, anchor_span, exempt)` the self-link axis looks at:
+    inline links (through `find_web_links`) and reference definitions. `href_span` is the href's
+    place in `content`; `anchor_span` the same-line `web-uuid` comment right after the link."""
+    out = []
+    for link in find_web_links(content, ignore):
+        inner_start = link.start + len(link.text) + 3
+        off = link.inner.find(link.href)
+        span = (inner_start + off, inner_start + off + len(link.href)) if off >= 0 else None
+        anchor = None
+        if link.uuid is not None:
+            m = _SAME_LINE_WEB_UUID_RE.match(content, inner_start + len(link.inner) + 1)
+            if m:
+                anchor = (m.start(), m.end(), m["uuid"])
+        out.append((link.href, link.start, span, anchor, link.exempt))
+    for m in _REF_DEF_RE.finditer(content):
+        if _in_spans(m.start(), ignore):
+            continue
+        dest = m["dest"]
+        href = dest[1:-1] if dest.startswith("<") and dest.endswith(">") else dest
+        if not href.lower().startswith(("http://", "https://")):
+            continue
+        hs = m.start("dest") + (1 if dest.startswith("<") else 0)
+        tail = _SAME_LINE_WEB_UUID_RE.match(content, m.end())
+        anchor = (tail.start(), tail.end(), tail["uuid"]) if tail else None
+        exempt = _TRAILING_OWN_EXEMPT_RE.match(content, tail.end() if tail else m.end()) is not None
+        out.append((href, m.start(), (hs, hs + len(href)), anchor, exempt))
+    out.sort(key=lambda c: c[1])
+    return out
 
 
 def find_self_web_links(
@@ -1322,10 +1363,11 @@ def find_self_web_links(
         if file_is_ignored(content) or file_ignores_links(content):
             continue
         blocks = ignored_spans(content, block_markers)
-        for link in find_web_links(content, blocks + code_spans(content)):
-            if link.exempt:
+        for href, link_start, href_span, anchor_span, exempt in _self_link_candidates(
+                content, blocks + code_spans(content)):
+            if exempt:
                 continue
-            gu = parse_github_url(link.href, forgejo)
+            gu = parse_github_url(href, forgejo)
             if gu is None or gu.forge is None or gu.ref_kind != "branch":
                 continue
             # ASCII only, and `.lower()` rather than `.casefold()`: same hardening as
@@ -1350,13 +1392,13 @@ def find_self_web_links(
             if inside and destino.exists():
                 rel = posixpath.relpath(ruta, posixpath.dirname(rel_file) or ".")
                 relative = urllib.parse.quote(rel, safe="/+@:,=~")
-                frag = urllib.parse.urlsplit(link.href).fragment
+                frag = urllib.parse.urlsplit(href).fragment
                 if frag:
                     relative += "#" + frag
-            line = content.count("\n", 0, link.start) + 1
-            detail = (f"{link.href} -> {relative}" if relative is not None
-                      else f"{link.href} -> (target {ruta} is not in the working tree)")
-            out.append(SelfWebFinding(f, line, link.href, ref, ruta, relative, detail))
+            line = content.count("\n", 0, link_start) + 1
+            detail = (f"{href} -> {relative}" if relative is not None
+                      else f"{href} -> (target {ruta} is not in the working tree)")
+            out.append(SelfWebFinding(f, line, href, ref, ruta, relative, detail, href_span, anchor_span))
     return out
 
 
