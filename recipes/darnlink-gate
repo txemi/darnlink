@@ -994,6 +994,8 @@ if [ "$SCOPE" != "staged" ]; then
     dl_n=0; [ -n "$dl_out" ] && dl_n="$(printf '%s\n' "$dl_out" | grep -c . || true)"
     if [ "$dl_n" -gt 0 ]; then
       printf '%s\n' "$dl_out" | while IFS=$'\t' read -r df dline ddet dhref drel; do
+        # A lone \x01 marks an empty field (it keeps tab-splitting from collapsing it): print it empty.
+        for v in df dline ddet dhref drel; do [ "${!v}" = $'\x01' ] && printf -v "$v" '%s' ''; done
         echo "  [dangling] $df: $ddet" >&2
       done
     fi
@@ -1039,6 +1041,7 @@ if [ "$SCOPE" != "staged" ]; then
     sl_n=0; [ -n "$sl_out" ] && sl_n="$(printf '%s\n' "$sl_out" | grep -c . || true)"
     if [ "$sl_n" -gt 0 ]; then
       printf '%s\n' "$sl_out" | while IFS=$'\t' read -r sf sline sdet shref srel; do
+        for v in sf sline sdet shref; do [ "${!v}" = $'\x01' ] && printf -v "$v" '%s' ''; done
         if [ "$srel" = $'\x01' ]; then
           echo "  [self-link] $sf:$sline: $shref -> that file is not in this tree" >&2
         else
