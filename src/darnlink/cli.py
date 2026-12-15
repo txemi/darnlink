@@ -439,7 +439,9 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "answers to, comma-separated, with scheme and port, e.g. "
                              "https://forge.example.test,http://forge.lan.example.test:3000 — links "
                              "are recognised under any of them and fetched through the first one "
-                             "that is reachable. Token: $FORGEJO_TOKEN (never $GITHUB_TOKEN)")
+                             "that is reachable. A name prefixed with match-only: is recognised but never "
+                             "fetched, and the token never goes to it (list it last). "
+                             "Token: $FORGEJO_TOKEN (never $GITHUB_TOKEN)")
     parser.add_argument("--own-max", type=int, default=None, metavar="N",
                         help="budget: while there are N or fewer owned-without-uuid findings they are "
                              "reported but do not fail the exit. Lets the axis be adopted before a "

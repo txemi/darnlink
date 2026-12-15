@@ -6,6 +6,15 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`match-only:` names for a declared Forgejo.** In a `--forgejo` value (and a `forgejo_web` entry), a name
+  prefixed with `match-only:` recognises links and remotes like the other names but is never fetched through, and
+  a redirect to it drops the token. It is for a public name (a CDN or a tunnel) in front of a private server:
+  links written with it are verified through the private names, and when none of them is reachable the link is
+  `web_unverifiable` instead of reaching the public name with the token. Such names go after the fetchable ones,
+  and an entry needs at least one fetchable name.
+
 ## [0.41.1] — 2026-12-10
 
 ### Fixed

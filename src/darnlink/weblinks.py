@@ -107,16 +107,29 @@ class ForgejoServer:
 
     Each base is normalised `scheme://host[:port][/prefix]` — lowercase scheme and host, default
     port dropped, no trailing slash. The prefix is for an instance served under a sub-path.
+
+    `match_only` holds names declared with the `match-only:` prefix: a link or a remote written
+    with one of them is RECOGNISED as this server's, but the name is never fetched through, and a
+    redirect to it drops the token. It is for a public name of a private server (a CDN or tunnel
+    in front of it): links written with it must be verified, through the server's private names,
+    and the read-only token must never travel to it. When every fetchable name is unreachable the
+    link stays `web_unverifiable`; it never falls back to a match-only name.
     """
     bases: Tuple[str, ...]
+    match_only: Tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
         """Identity of the server: its FIRST declared name. Stable for a given configuration."""
         return self.bases[0]
 
+    @property
+    def all_names(self) -> Tuple[str, ...]:
+        """Every declared name, fetchable first: what a link or a remote is recognised under."""
+        return self.bases + self.match_only
+
     def hostnames(self) -> frozenset:
-        return frozenset(urllib.parse.urlsplit(b).hostname or "" for b in self.bases)
+        return frozenset(urllib.parse.urlsplit(b).hostname or "" for b in self.all_names)
 
 
 def _normalise_base(name: str) -> str:
@@ -151,21 +164,39 @@ def _normalise_base(name: str) -> str:
     return f"{scheme}://{netloc}{sp.path.rstrip('/')}"
 
 
+#: Prefix of a declared name that only RECOGNISES links (see `ForgejoServer.match_only`).
+MATCH_ONLY_PREFIX = "match-only:"
+
+
 def parse_forgejo_servers(specs: Sequence[str]) -> Tuple[ForgejoServer, ...]:
     """`--forgejo` values -> servers. Each spec is ONE server; its names are comma-separated.
     A name declared twice (in one server or across two) is an error: it would make a link's server
-    depend on declaration order, which is a decision nobody wrote down."""
+    depend on declaration order, which is a decision nobody wrote down. A name prefixed with
+    `match-only:` is recognised and never fetched; such names go last, and a server needs at least
+    one name without the prefix."""
     servers: List[ForgejoServer] = []
     seen: Dict[str, str] = {}
     for spec in specs:
         bases: List[str] = []
+        match_only: List[str] = []
         for name in spec.split(","):
-            base = _normalise_base(name)
+            stripped = name.strip()
+            is_match_only = stripped.lower().startswith(MATCH_ONLY_PREFIX)
+            base = _normalise_base(stripped[len(MATCH_ONLY_PREFIX):] if is_match_only else stripped)
             if base in seen:
                 raise ValueError(f"{base} is declared twice (also in {seen[base]!r})")
             seen[base] = spec
-            bases.append(base)
-        servers.append(ForgejoServer(tuple(bases)))
+            if is_match_only:
+                match_only.append(base)
+            elif match_only:
+                # The first name is the server's identity (`key`) and the first one fetched; a
+                # fetchable name after a match-only one reads as if order did not matter, and it does.
+                raise ValueError(f"{spec!r}: list the {MATCH_ONLY_PREFIX} names after every fetchable name")
+            else:
+                bases.append(base)
+        if not bases:
+            raise ValueError(f"{spec!r}: needs at least one name without {MATCH_ONLY_PREFIX} to fetch through")
+        servers.append(ForgejoServer(tuple(bases), tuple(match_only)))
     return tuple(servers)
 
 
@@ -276,7 +307,7 @@ def _parse_forgejo_url(url: str, servers: Sequence[ForgejoServer]) -> Optional[G
     # the sub-path name recognises.
     candidates = []
     for server in servers:
-        for base in server.bases:
+        for base in server.all_names:  # a match-only name recognises; it is never fetched
             if not base.startswith(origin):
                 continue
             # What follows the origin in the base: "" or a sub-path. When the origin is only a
@@ -458,7 +489,9 @@ def _scoped_open(allowed_origins: frozenset, req: "urllib.request.Request", time
 
 
 def _forgejo_open(server: ForgejoServer, req: "urllib.request.Request", timeout: int):
-    """`urlopen` for a declared Forgejo: redirects may not carry the token off its names."""
+    """`urlopen` for a declared Forgejo: redirects may not carry the token off its names. Only the
+    fetchable names count: a redirect to a `match-only:` name drops the token, because that name is
+    declared precisely as one the token must not reach."""
     return _scoped_open(frozenset(o for o in (_origin_of(b) for b in server.bases) if o), req, timeout)
 
 
