@@ -1247,6 +1247,102 @@ def check_web_links_online(
     return findings, edits
 
 
+@dataclass(frozen=True)
+class SelfWebFinding:
+    """Feature 024: one absolute web link that names a file of the repo the scan runs in."""
+    file: Path
+    line: int
+    href: str
+    branch: str
+    path: str                  # repo-relative target path, percent-DECODED
+    relative: Optional[str]    # relative link from the linking file's directory; None if the target is not in the tree
+    detail: str
+
+    @property
+    def kind(self) -> str:
+        return "self_web_link"
+
+
+def find_self_web_links(
+    root: Path,
+    forgejo: Sequence[ForgejoServer],
+    identities: frozenset,
+    repo_root: Optional[Path] = None,
+    block_markers: tuple = (),
+    excludes: Optional[set] = None,
+    only: Optional[set] = None,
+    out_of_root: Optional[List[Path]] = None,
+) -> List[SelfWebFinding]:
+    """Feature 024. Links written as `https://<declared forge>/<owner>/<repo>/{src,raw}/branch/<ref>/<path>`
+    where `owner/repo` is THIS repository: they should have been relative. Offline; never fetches.
+
+    `identities` is a set of `(server key, "owner/repo" lowercased)`: how this repo is named on each
+    declared server. Empty means the axis is inert and nothing is reported.
+
+    Not reported: `commit/` and `tag/` refs (pinned on purpose), other repositories, links carrying
+    `<!-- darnlink-own-exempt -->`, anything in code spans or `--ignore-block` regions, and any link
+    whose path is absolute or climbs out of the repo with `..` (it names no file of this tree).
+    A target that does not exist in the working tree IS reported, with `relative=None`: the link is
+    still a self link, there is just nothing to point a relative link at."""
+    from .frontmatter_index import iter_markdown_files, DEFAULT_EXCLUDES
+    from .frontmatter_edit import read_text_keep_newlines
+    from .links import file_ignores_links, file_is_ignored
+    from .scope import in_scope
+
+    if not forgejo or not identities:
+        return []
+    if excludes is None:
+        excludes = DEFAULT_EXCLUDES
+    top = resolved(repo_root if repo_root is not None else root)
+    out: List[SelfWebFinding] = []
+    for f in iter_markdown_files(root, excludes, out_of_root=out_of_root):
+        if not in_scope(f, only):
+            continue
+        try:
+            content = read_text_keep_newlines(f)
+        except Exception:
+            continue
+        if file_is_ignored(content) or file_ignores_links(content):
+            continue
+        blocks = ignored_spans(content, block_markers)
+        for link in find_web_links(content, blocks + code_spans(content)):
+            if link.exempt:
+                continue
+            gu = parse_github_url(link.href, forgejo)
+            if gu is None or gu.forge is None or gu.ref_kind != "branch":
+                continue
+            # ASCII only, and `.lower()` rather than `.casefold()`: same hardening as
+            # `_pendiente_en_la_rama_por_defecto` (U+212A folds to `k`).
+            if not (gu.owner.isascii() and gu.repo.isascii()):
+                continue
+            if (gu.forge.key, f"{gu.owner}/{gu.repo}".lower()) not in identities:
+                continue
+            ruta = unquote(gu.path)
+            if not ruta or ruta.startswith("/") or ".." in PurePosixPath(ruta).parts:
+                continue
+            try:
+                rel_file = resolved(f).relative_to(top).as_posix()
+            except ValueError:
+                continue  # the linking file is not in the repo tree: nothing to relativise from
+            destino = top / ruta
+            try:
+                inside = resolved(destino).is_relative_to(top)
+            except (OSError, ValueError):
+                inside = False
+            relative: Optional[str] = None
+            if inside and destino.exists():
+                rel = posixpath.relpath(ruta, posixpath.dirname(rel_file) or ".")
+                relative = urllib.parse.quote(rel, safe="/+@:,=~")
+                frag = urllib.parse.urlsplit(link.href).fragment
+                if frag:
+                    relative += "#" + frag
+            line = content.count("\n", 0, link.start) + 1
+            detail = (f"{link.href} -> {relative}" if relative is not None
+                      else f"{link.href} -> (target {ruta} is not in the working tree)")
+            out.append(SelfWebFinding(f, line, link.href, gu.ref, ruta, relative, detail))
+    return out
+
+
 class RemoteAnchorChecker:
     """Verify, online, that ONE web URL carries ONE uuid: the single-link core of `check_web_links_online`,
     for callers that do not walk Markdown (`darnlink yaml-refs --online`). It uses the same URL parsing, fetcher,

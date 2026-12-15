@@ -227,7 +227,7 @@ Stable shape, meant for gates and scripts:
 ```
 
 `kind` is one of: `repair`, `conflict`, `robustify`, `unresolvable`, `ambiguous`, `no_frontmatter`,
-`create_readme`, `out_of_scope`, `dangling`, `absolute_local_path`, `deny_listed`, `ignored_links`,
+`create_readme`, `out_of_scope`, `dangling`, `absolute_local_path`, `self_web_link`, `deny_listed`, `ignored_links`,
 `invalid_frontmatter`, `target_uuid_write`, `target_write_refused`. `dangling` is a plain relative link
 whose target does not exist at all; it is report-only, and the gate recipes decide what to do with it
 (`dangling`: `off`, `warn`, `added-lines` or `repo`). A gate that wants "is anything left to do?" should count the kinds it cares
