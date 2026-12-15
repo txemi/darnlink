@@ -192,7 +192,8 @@ def test_branch_name_with_slash_is_split_by_known_branches(tmp_path, capsys):
     subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True, env=GIT_ENV)
     _w(tmp_path / "docs" / "t.md", "# t\n")
     subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, env=GIT_ENV)
-    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", "init"], check=True, env=GIT_ENV)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.org",
+                    "commit", "-q", "-m", "init"], check=True, env=GIT_ENV)
     subprocess.run(["git", "-C", str(tmp_path), "branch", "feat/x"], check=True, env=GIT_ENV)
     _w(tmp_path / "a.md", f"[t]({BASE}/src/branch/feat/x/docs/t.md)\n")
     _, axis, _ = _axis(tmp_path, capsys)
