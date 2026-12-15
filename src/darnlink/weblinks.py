@@ -1263,6 +1263,22 @@ class SelfWebFinding:
         return "self_web_link"
 
 
+def _split_branch_ref(ref: str, path: str, branches: frozenset) -> Tuple[str, str]:
+    """Feature 024: re-split `branch/<ref>/<path>` when the branch name itself holds `/`.
+
+    The URL regex takes the first segment as the ref, so `branch/feat/x/docs/a.md` reads as branch
+    `feat`, path `x/docs/a.md`. When a known branch name (`branches`, read from git) is a longer
+    prefix of `<ref>/<path>`, the LONGEST such name wins and the rest is the path."""
+    full = f"{ref}/{path}" if path else ref
+    best = ref
+    for b in branches:
+        if len(b) > len(best) and full.startswith(b + "/"):
+            best = b
+    if best == ref:
+        return ref, path
+    return best, full[len(best) + 1:]
+
+
 def find_self_web_links(
     root: Path,
     forgejo: Sequence[ForgejoServer],
@@ -1272,6 +1288,7 @@ def find_self_web_links(
     excludes: Optional[set] = None,
     only: Optional[set] = None,
     out_of_root: Optional[List[Path]] = None,
+    branches: frozenset = frozenset(),
 ) -> List[SelfWebFinding]:
     """Feature 024. Links written as `https://<declared forge>/<owner>/<repo>/{src,raw}/branch/<ref>/<path>`
     where `owner/repo` is THIS repository: they should have been relative. Offline; never fetches.
@@ -1317,7 +1334,7 @@ def find_self_web_links(
                 continue
             if (gu.forge.key, f"{gu.owner}/{gu.repo}".lower()) not in identities:
                 continue
-            ruta = unquote(gu.path)
+            ref, ruta = _split_branch_ref(gu.ref, unquote(gu.path), branches)
             if not ruta or ruta.startswith("/") or ".." in PurePosixPath(ruta).parts:
                 continue
             try:
@@ -1339,7 +1356,7 @@ def find_self_web_links(
             line = content.count("\n", 0, link.start) + 1
             detail = (f"{link.href} -> {relative}" if relative is not None
                       else f"{link.href} -> (target {ruta} is not in the working tree)")
-            out.append(SelfWebFinding(f, line, link.href, gu.ref, ruta, relative, detail))
+            out.append(SelfWebFinding(f, line, link.href, ref, ruta, relative, detail))
     return out
 
 

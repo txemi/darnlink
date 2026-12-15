@@ -173,3 +173,28 @@ def test_human_output_prints_one_line_per_finding(tmp_path, capsys):
 
 def test_own_repo_without_forgejo_is_a_usage_error(tmp_path, capsys):
     assert main(["check", str(tmp_path), "--own-repo", SLUG]) == 1
+
+
+def test_identity_from_a_remote_not_named_origin(tmp_path, capsys):
+    # Review of #72: identity used to come only through `origin`; a repo whose only remote is
+    # `forgejo` was left INERT.
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env=GIT_ENV)
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "forgejo",
+                    "ssh://git@forge.example:2222/owner/repo.git"], check=True, env=GIT_ENV)
+    _w(tmp_path / "x.md", "# x\n")
+    _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/x.md)\n")
+    _, payload, err = _run(tmp_path, capsys, "--forgejo", FORGE)
+    assert payload["self_web_link"]["count"] == 1 and "INERT" not in err
+
+
+def test_branch_name_with_slash_is_split_by_known_branches(tmp_path, capsys):
+    # Review of #72: `branch/feat/x/docs/t.md` read as branch `feat`, path `x/docs/t.md`.
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True, env=GIT_ENV)
+    _w(tmp_path / "docs" / "t.md", "# t\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "-A"], check=True, env=GIT_ENV)
+    subprocess.run(["git", "-C", str(tmp_path), "commit", "-q", "-m", "init"], check=True, env=GIT_ENV)
+    subprocess.run(["git", "-C", str(tmp_path), "branch", "feat/x"], check=True, env=GIT_ENV)
+    _w(tmp_path / "a.md", f"[t]({BASE}/src/branch/feat/x/docs/t.md)\n")
+    _, axis, _ = _axis(tmp_path, capsys)
+    (f,) = axis["findings"]
+    assert (f["branch"], f["path"], f["relative"]) == ("feat/x", "docs/t.md", "docs/t.md")

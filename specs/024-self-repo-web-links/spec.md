@@ -70,3 +70,11 @@ every link of that shape, the file, the line and the relative link to use instea
   no identity on never matches.
 - **Identity from the git remote but no `--own-repo`**: works; remote detection never runs
   `ls-remote` on `check`.
+- **Remote not named `origin`**: every remote is read; one on a declared server gives an identity.
+- **Branch name with `/`** (`branch/feat/x/docs/a.md`): a URL cannot say where the branch ends, so
+  the local and remote-tracking branch names settle it; the LONGEST known branch that prefixes
+  `<ref>/<path>` wins. With no such branch known, the first segment is the branch.
+- **Link to another branch of the same repo** (not the one checked out): reported too, on purpose. A
+  link by branch to this repository is the defect, whichever branch it names; `relative` points at
+  the file in the tree being scanned, and when that file differs from the other branch's copy the
+  rewrite is the author's decision, not the tool's.

@@ -166,26 +166,42 @@ def _run_robustify(root: Path, write: bool, create_frontmatter: bool, excludes: 
 
 
 def _self_web_identities(root: Path, forgejo: Sequence, own_repo: Optional[str]):
-    """Feature 024: how THIS repo is named on each declared server, and where its tree starts.
+    """Feature 024: how THIS repo is named on each declared server, where its tree starts, and
+    which branch names it knows.
 
-    Returns `(identities, repo_root)`. `identities` is a frozenset of `(server key, "owner/repo"
-    lowercased)`: the `--own-repo` slug on EVERY declared server, plus whatever the git remotes
-    say (`_own_repo`). The slug exists because in real clones the remote is often a bare IP or an
-    ssh alias that matches no declared web name, which would leave the axis inert. Never touches the
-    network: `_own_repo` is told the default branch (`-`, unused here) so it never runs `ls-remote`."""
+    Returns `(identities, repo_root, branches)`. `identities` is a frozenset of `(server key,
+    "owner/repo" lowercased)`: the `--own-repo` slug on EVERY declared server, plus every git remote
+    (any name, not only `origin`) whose host is one of a declared server's names. The slug exists
+    because in real clones the remote is often a bare IP or an ssh alias that matches no declared
+    web name, which would leave the axis inert. `branches` holds the local and remote-tracking
+    branch names (remote prefix dropped): a URL cannot tell `branch/feat/x/docs/a.md` (branch
+    `feat/x`) from branch `feat` and path `x/docs/a.md`, and these names settle it. Only local git
+    calls: never touches the network."""
+    from .robustify import _git, _git_root
+    from .weblinks import forgejo_identity_of_remote
     ids: set = set()
-    top: Optional[Path] = None
     if own_repo:
         # ASCII `.lower()`, not `.casefold()`: same hardening as `_pendiente_en_la_rama_por_defecto`.
         ids.update((srv.key, own_repo.lower()) for srv in forgejo)
-    own = _own_repo(root, "-", forgejo)
-    if own is not None:
-        ids.update(own.forgejo_slugs)
-        top = own.root
-    if top is None:
-        from .robustify import _git_root
-        top = _git_root(root)
-    return frozenset(ids), (top if top is not None else root)
+    top = _git_root(root)
+    cwd = top if top is not None else root
+    for line in (_git(cwd, "config", "--get-regexp", r"^remote\..*\.url$") or "").splitlines():
+        _name, _, remote_url = line.partition(" ")
+        ident = forgejo_identity_of_remote(remote_url, forgejo)
+        if ident:
+            ids.add(ident)
+    remotes = set((_git(cwd, "remote") or "").split())
+    branches: set = set()
+    for ref in (_git(cwd, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes")
+                or "").splitlines():
+        if ref.startswith("refs/heads/"):
+            branches.add(ref[len("refs/heads/"):])
+        elif ref.startswith("refs/remotes/"):
+            rest = ref[len("refs/remotes/"):]
+            remote, _, name = rest.partition("/")
+            if remote in remotes and name and name != "HEAD":
+                branches.add(name)
+    return frozenset(ids), (top if top is not None else root), frozenset(branches)
 
 
 def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
@@ -246,14 +262,14 @@ def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
     self_web: list = []
     if forgejo:
         from .weblinks import find_self_web_links
-        identities, repo_top = _self_web_identities(root, forgejo, own_repo)
+        identities, repo_top, branches = _self_web_identities(root, forgejo, own_repo)
         if not identities:
             print("  note: the self-web-link axis is INERT — this repo has no identity on the declared "
                   "Forgejo server(s): no git remote points at one of their names and --own-repo "
                   "OWNER/REPO was not given. Links to this repo will not be recognised.",
                   file=sys.stderr)
         else:
-            self_web = find_self_web_links(root, forgejo, identities, repo_root=repo_top,
+            self_web = find_self_web_links(root, forgejo, identities, repo_root=repo_top, branches=branches,
                                            block_markers=block_markers, excludes=excludes, only=only)
 
     code = 2 if integrity_fail else (3 if strict_fail else 0)
