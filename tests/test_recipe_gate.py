@@ -43,7 +43,7 @@ pytestmark = pytest.mark.skipif(
 _LEAKY_ENV = (
     "DARNLINK_REF", "DARNLINK_GATE_MODE", "DARNLINK_GATE_SCOPE", "DARNLINK_GATE_FAIL_CLOSED",
     "DARNLINK_GATE_WEB", "DARNLINK_GATE_CREATE_README", "DARNLINK_GATE_TOKEN_FILE",
-    "DARNLINK_GATE_DANGLING", "DARNLINK_GATE_DANGLING_MAX",
+    "DARNLINK_GATE_DANGLING", "DARNLINK_GATE_DANGLING_MAX", "DARNLINK_GATE_SELF_LINKS",
     "DARNLINK_GATE_OWN_WEB_FROM_ORIGIN", "DARNLINK_GATE_OWN_WEB_MAX", "DARNLINK_GATE_OWN_WEB_VERIFIABLE",
     "DARNLINK_GATE_INCLUDE_MERMAID", "DARNLINK_GATE_REPORT", "DARNLINK_GATE_ROOT",
     # The hand-off to the pinned recipe (test_recipe_handoff.py): none of these may reach a test here.
@@ -652,6 +652,86 @@ def test_staged_scope_survives_a_payload_bigger_than_one_env_var(sandbox):
 
     assert "Argument list too long" not in out, out[:400]
     assert r.returncode == 0, out[:400]   # the added line carries no link → nothing to gate on
+
+
+# --- self_links: the gate knob (025) for the self_web_link axis (024) ---------------------------------
+
+_SELF_CFG = {"forgejo_web": ["https://forge.example"], "own_repo": "o/r"}
+_SELF_URL = "https://forge.example/o/r/src/branch/main/T.md"
+
+
+def _repo_with_old_self_link(repo: Path) -> None:
+    (repo / "T.md").write_text("# T\n")
+    (repo / "doc.md").write_text(f"# doc\n\n[old]({_SELF_URL})\n")
+    _commit(repo, "base")
+
+
+def test_self_links_is_off_by_default_and_asks_for_nothing(sandbox, tmp_path):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+    log = tmp_path / "argv.log"
+
+    r = run(dict(_SELF_CFG), argv_log=log)
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "self-link" not in r.stdout + r.stderr
+    assert "--forgejo" not in log.read_text() and "--own-repo" not in log.read_text()
+
+
+def test_self_links_repo_fails_and_names_the_relative_link(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "repo"})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "[self-link] " in r.stderr and "-> use T.md" in r.stderr
+
+
+def test_self_links_warn_never_fails(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "warn"})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "[self-link] " in r.stderr
+
+
+def test_self_links_added_lines_judges_only_what_the_commit_adds(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+    (repo / "doc.md").write_text((repo / "doc.md").read_text() + "\nan added line with no links\n")
+    _git(repo, "add", "doc.md")
+    cfg = {**_SELF_CFG, "self_links": "added-lines", "scope": "staged"}
+    assert run(cfg).returncode == 0
+
+    (repo / "doc.md").write_text((repo / "doc.md").read_text() + f"\n[new]({_SELF_URL}#sec)\n")
+    _git(repo, "add", "doc.md")
+    r = run(cfg)
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "-> use T.md#sec" in r.stdout
+
+
+def test_self_links_without_forgejo_web_warns_and_is_off(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({"self_links": "repo", "own_repo": "o/r"})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "self_links needs forgejo_web" in r.stderr
+
+
+def test_self_links_unknown_value_warns_and_is_off(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "sometimes"})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "unknown self_links=sometimes" in r.stderr
 
 
 # --- own_web: the feature-016 keys (a list of owners, a boolean, and a budget) ---

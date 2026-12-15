@@ -45,6 +45,7 @@ _GATE_ENV = (
     "DARNLINK_REF", "DARNLINK_GATE_MODE", "DARNLINK_GATE_SCOPE", "DARNLINK_GATE_FAIL_CLOSED",
     "DARNLINK_GATE_WEB", "DARNLINK_GATE_CREATE_README", "DARNLINK_GATE_TOKEN_FILE",
     "DARNLINK_GATE_DANGLING", "DARNLINK_GATE_DANGLING_MAX", "DARNLINK_GATE_DEFAULT_BRANCH",
+    "DARNLINK_GATE_SELF_LINKS",
     "DARNLINK_GATE_OWN_WEB_FROM_ORIGIN", "DARNLINK_GATE_OWN_WEB_MAX", "DARNLINK_GATE_OWN_WEB_VERIFIABLE",
     "DARNLINK_GATE_INCLUDE_MERMAID",
     "DARNLINK_GATE_FORGEJO_TOKEN_FILE", "DARNLINK_GATE_REPORT",
@@ -101,6 +102,34 @@ def dangling_staged(repo: Path) -> None:
     _git(repo, "add", "A.md")
     _git(repo, "commit", "-q", "-m", "base")
     (repo / "A.md").write_text("# A\nnothing to see\nsee [gone](missing.md)\n", encoding="utf-8")
+    _git(repo, "add", "A.md")
+
+
+SELF_URL = "https://forge.example/o/r/src/branch/main/T.md"
+
+
+def self_link(repo: Path) -> None:
+    """An absolute web link to a file of this very repository: only the self_web_link axis sees it."""
+    (repo / "T.md").write_text("# T\n", encoding="utf-8")
+    (repo / "A.md").write_text(f"# A\nsee [t]({SELF_URL})\n", encoding="utf-8")
+
+
+def self_link_staged(repo: Path) -> None:
+    """The commit ADDS a self web link: `added-lines` must stop it."""
+    (repo / "T.md").write_text("# T\n", encoding="utf-8")
+    clean(repo)
+    _git(repo, "add", "T.md", "A.md")
+    _git(repo, "commit", "-q", "-m", "base")
+    (repo / "A.md").write_text(f"# A\nnothing to see\nsee [t]({SELF_URL})\n", encoding="utf-8")
+    _git(repo, "add", "A.md")
+
+
+def old_self_link_staged(repo: Path) -> None:
+    """The self link is OLD; the commit only adds a clean line: `added-lines` lets it through."""
+    self_link(repo)
+    _git(repo, "add", "T.md", "A.md")
+    _git(repo, "commit", "-q", "-m", "base")
+    (repo / "A.md").write_text(f"# A\nsee [t]({SELF_URL})\nmore text\n", encoding="utf-8")
     _git(repo, "add", "A.md")
 
 
@@ -225,6 +254,7 @@ MAX = ". --robustify --create-frontmatter"
 MAX_CR = ". --robustify --create-frontmatter --create-readme"
 CR_PASS = ". --robustify --create-frontmatter --create-readme --json"
 WEB = "web-check . --online"
+SELF_JSON = "check . --json --forgejo https://forge.example --own-repo o/r"
 # Right after the `--help` pre-flight, both recipes ask whether the ref has `gate-config`, and run it.
 GATE_CONFIG = ["gate-config --help", "gate-config darnlink-gate.json"]
 
@@ -331,6 +361,39 @@ CASES = [
          {"ref": "x", "scope": "staged", "dangling": "added-lines"}, 0, [CHECK_JSON], "clean"),
     Case("staged-warn", dangling_staged, {"ref": "x", "scope": "staged", "dangling": "warn"},
          0, [CHECK_JSON], "informational"),
+    # Feature 025: `self_links` and `own_repo`. The extra arguments reach only the JSON run of `check`,
+    # and only when the axis is on.
+    Case("self_links-absent", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r"}, 0, [CHECK]),
+    Case("self_links=off", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "off"}, 0, [CHECK]),
+    Case("self_links=repo", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo"}, 1, [CHECK, SELF_JSON],
+         "A.md:2: https://forge.example/o/r/src/branch/main/T.md -> use T.md"),
+    Case("self_links=REPO-says-relative", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "REPO"}, 1, [CHECK, SELF_JSON],
+         "-> use T.md"),
+    Case("self_links=true", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": True}, 1, [CHECK, SELF_JSON]),
+    Case("self_links=warn", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "warn"}, 0, [CHECK, SELF_JSON], "informational"),
+    Case("self_links=added-lines-whole-repo", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "added-lines"}, 0,
+         [CHECK, SELF_JSON], "informational"),
+    Case("self_links=sometimes", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "sometimes"}, 0, [CHECK],
+         "unknown self_links"),
+    Case("self_links-without-forgejo_web", self_link, {"ref": "x", "self_links": "repo"}, 0, [CHECK],
+         "self_links needs forgejo_web"),
+    Case("self_links-own_repo-malformed", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "self_links": "warn", "own_repo": "nope"}, 0,
+         [CHECK, "check . --json --forgejo https://forge.example"], "own_repo='nope' is not OWNER/REPO"),
+    Case("self_links-match-only", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example,match-only:https://pub.example"],
+          "own_repo": "o/r", "self_links": "repo"}, 1,
+         [CHECK, SELF_JSON.replace("forge.example", "forge.example,match-only:https://pub.example")]),
+    Case("self_links-env", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r"}, 1, [CHECK, SELF_JSON],
+         env={"DARNLINK_GATE_SELF_LINKS": "repo"}),
+    Case("staged-self_links-added-lines-new", self_link_staged,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "scope": "staged", "self_links": "added-lines"}, 1, [SELF_JSON], "you are adding use an absolute"),
+    Case("staged-self_links-added-lines-old", old_self_link_staged,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "scope": "staged", "self_links": "added-lines"}, 0, [SELF_JSON], "clean"),
+    Case("staged-self_links-repo-old", old_self_link_staged,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "scope": "staged", "self_links": "repo"}, 1, [SELF_JSON], "[self-link]"),
+    Case("staged-self_links-warn", self_link_staged,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "scope": "staged", "self_links": "warn"}, 0, [SELF_JSON], "informational"),
     # Row 53: a staged path that goes through a symlink matches the finding at the link's target.
     Case("staged-symlink", symlink_staged, {"ref": "x", "scope": "staged"}, 3, [CHECK_JSON], "un-anchored"),
     Case("staged-nested-pair", nested_pair_staged, {"ref": "x", "scope": "staged"}, 3, [CHECK_JSON],

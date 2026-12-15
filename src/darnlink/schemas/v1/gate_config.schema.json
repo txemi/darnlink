@@ -163,6 +163,11 @@
         "max"
       ]
     },
+    "own_repo": {
+      "description": "OWNER/REPO: how this repository is named on every forgejo_web server, for the self_links axis when no git remote says so.",
+      "pattern": "^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?!\\n)$",
+      "type": "string"
+    },
     "own_web": {
       "description": "Owners you control: their web links without a uuid fail (needs web).",
       "items": {
@@ -255,6 +260,32 @@
         "staged",
         "repo"
       ]
+    },
+    "self_links": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "off",
+            "",
+            "0",
+            "false",
+            "no",
+            "warn",
+            "added-lines",
+            "added_lines",
+            "repo",
+            "all",
+            "on",
+            "1",
+            "true",
+            "yes"
+          ]
+        }
+      ],
+      "description": "Absolute web links to a file of this repository: off, warn, added-lines or repo (needs forgejo_web)."
     },
     "web": {
       "anyOf": [

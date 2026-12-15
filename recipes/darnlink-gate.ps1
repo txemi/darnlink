@@ -269,6 +269,34 @@ if ($danglingMax -cnotmatch '^[0-9]+\z') {
   $danglingMax = '0'
 }
 $danglingMaxN = [double]$danglingMax
+# SELF_LINKS (opt-in, default off): absolute web links to a file of THIS repository, which should be
+# relative (feature 024 axis, feature 025 gate knob). off | warn | added-lines | repo, with the bash
+# recipe's synonyms; an unknown value is off, with a warning. It needs `forgejo_web` and, unless a git
+# remote already names this repo, `own_repo` (OWNER/REPO); both go to `check` only when the axis is on.
+$selfLinksRaw = if ($env:DARNLINK_GATE_SELF_LINKS) { $env:DARNLINK_GATE_SELF_LINKS } else { CfgStr 'self_links' 'off' }
+$sl = $selfLinksRaw.ToLowerInvariant()
+$selfLinks = if     ($sl -cin @('off', '', '0', 'false', 'no'))           { 'off' }
+             elseif ($sl -ceq 'warn')                                     { 'warn' }
+             elseif ($sl -cin @('added-lines', 'added_lines'))            { 'added-lines' }
+             elseif ($sl -cin @('repo', 'all', 'on', '1', 'true', 'yes')) { 'repo' }
+             else {
+               Write-Warning "darnlink-gate: unknown self_links=$selfLinksRaw (use off|warn|added-lines|repo) - treating as off."
+               'off'
+             }
+$slArgs = @()
+if ($selfLinks -cne 'off') {
+  foreach ($fj in $forgejoWeb) { if ($fj) { $slArgs += @('--forgejo', [string]$fj) } }
+  if ($slArgs.Count -eq 0) {
+    Write-Warning "darnlink-gate: self_links needs forgejo_web (the server names the axis recognises) - treating self_links as off."
+    $selfLinks = 'off'
+  } else {
+    $ownRepo = CfgStr 'own_repo' ''
+    if ($ownRepo -cne '') {
+      if ($ownRepo -cmatch '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+\z') { $slArgs += @('--own-repo', $ownRepo) }
+      else { Write-Warning "darnlink-gate: own_repo='$ownRepo' is not OWNER/REPO - ignoring it." }
+    }
+  }
+}
 # CREATE_README_EXCLUDES: extra directory globs that apply ONLY to the create-readme pass, on top of
 # `excludes` — so a `mirrors/` tree gets no invented README yet keeps its inbound links validated.
 $createReadmeExcludes = CfgList 'create_readme_excludes'
@@ -540,15 +568,15 @@ function Get-CreateReadmeOffenders {
   return $off.Count
 }
 
-# The dangling axis, whole-repo: fills $script:dlFindings and returns $true, or $false if it could
-# not be evaluated. Same pass as the bash recipe's dangling_findings.
-function Get-DanglingFindings {
+# One axis of `check --json`, whole-repo: fills $script:axisFindings and returns $true, or $false if it
+# could not be evaluated. Dangling (015) and self_web_link (024) share it; extra arguments go to `check`.
+function Get-AxisFindings([string]$axis, [string[]]$extra = @()) {
   $ErrorActionPreference = 'Continue'
-  $json = (& uvx --from $ref darnlink check . --json @dlArgs 2>$null | Out-String)
+  $json = (& uvx --from $ref darnlink check . --json @dlArgs @extra 2>$null | Out-String)
   $jrc = $LASTEXITCODE
   if ($jrc -gt 3 -or -not ([string]$json).Trim()) { return $false }
   try { $d = $json | ConvertFrom-Json } catch { return $false }
-  $script:dlFindings = @($d.dangling.findings | Where-Object { $null -ne $_ })
+  $script:axisFindings = @($d.$axis.findings | Where-Object { $null -ne $_ })
   return $true
 }
 
@@ -692,15 +720,15 @@ if ($scope -cne 'staged') {
   # Dangling axis, whole-repo. `added-lines` has no meaning without a staged diff, so here it reads
   # as `warn`, as in bash.
   if ($dangling -cne 'off') {
-    if (-not (Get-DanglingFindings)) {
+    if (-not (Get-AxisFindings 'dangling')) {
       if ($rc -ne 0) {
         [Console]::Error.WriteLine("darnlink-gate: dangling axis could not run, but the core gate is already failing (rc=$rc) - keeping it.")
         exit $rc
       }
       Invoke-Bail "dangling pass could not run (darnlink unreachable)"
     }
-    $dlN = $script:dlFindings.Count
-    foreach ($f in $script:dlFindings) { [Console]::Error.WriteLine("  [dangling] $($f.file): $($f.detail)") }
+    $dlN = $script:axisFindings.Count
+    foreach ($f in $script:axisFindings) { [Console]::Error.WriteLine("  [dangling] $($f.file): $($f.detail)") }
     # The budget verdict runs even at dlN=0: a ratchet whose reminder disappears on success is not one.
     if ($dlN -gt 0 -or ($dangling -ceq 'repo' -and $danglingMaxN -gt 0)) {
       if ($dangling -ceq 'repo') {
@@ -722,6 +750,29 @@ if ($scope -cne 'staged') {
         }
       } else {
         [Console]::Error.WriteLine("darnlink-gate: $dlN dangling link(s) - informational (dangling=$dangling; does not fail the gate).")
+      }
+    }
+  }
+  # Self-links axis, whole-repo: `added-lines` reads as `warn` here, as for dangling; only `repo` fails.
+  if ($selfLinks -cne 'off') {
+    if (-not (Get-AxisFindings 'self_web_link' $slArgs)) {
+      if ($rc -ne 0) {
+        [Console]::Error.WriteLine("darnlink-gate: self_links axis could not run, but the core gate is already failing (rc=$rc) - keeping it.")
+        exit $rc
+      }
+      Invoke-Bail "self_links pass could not run (darnlink unreachable)"
+    }
+    $slN = $script:axisFindings.Count
+    if ($slN -gt 0) {
+      foreach ($f in $script:axisFindings) {
+        $where = if ($f.relative) { "use $($f.relative)" } else { "that file is not in this tree" }
+        [Console]::Error.WriteLine("  [self-link] $($f.file):$($f.line): $($f.href) -> $where")
+      }
+      if ($selfLinks -ceq 'repo') {
+        [Console]::Error.WriteLine("darnlink-gate: $slN absolute web link(s) point at a file of this repository - use the relative link (self_links axis).")
+        if ($rc -eq 0) { $rc = 1 }
+      } else {
+        [Console]::Error.WriteLine("darnlink-gate: $slN self web link(s) - informational (self_links=$selfLinks; does not fail the gate).")
       }
     }
   }
@@ -781,7 +832,7 @@ $staged = @(Get-StagedMarkdown)
 if ($script:stagedListFailure) { Invoke-Bail "(staged) cannot list the staged files ($script:stagedListFailure)" }
 if (-not $staged) { Write-Output "darnlink-gate (staged): no staged .md - nothing to judge."; exit 0 }
 
-$json = (& uvx --from $ref darnlink check . --json @dlArgs 2>$null | Out-String)
+$json = (& uvx --from $ref darnlink check . --json @dlArgs @slArgs 2>$null | Out-String)
 $rc = $LASTEXITCODE
 if ($rc -gt 3 -or -not ([string]$json).Trim()) { Invoke-Bail "(staged) darnlink unreachable (rc=$rc)" }
 
@@ -876,22 +927,31 @@ function Get-AddedLines($paths) {
 $integ  = @(Hits 'integrity')
 # @( ) around the whole `if`: its output is unrolled, and a lone PSCustomObject has no .Count in 5.1.
 $strict = @(if ($mode -ceq 'repair') { } else { Hits 'strict' })   # mode=repair gates on integrity only
-# --- dangling axis (015): `added-lines` judges only the lines the commit ADDS ---
-$dang = @()
-if ($dangling -cne 'off') {
-  $found = @(Hits 'dangling')
-  if ($dangling -ceq 'added-lines') {
-    $added = Get-AddedLines $staged
+# --- the axes judged by scope: dangling (015) and self_web_link (024). `added-lines` judges only
+# the lines the commit ADDS. ---
+$script:addedMap = $null
+function Get-AxisInScope([string]$axis, [string]$axisMode) {
+  if ($axisMode -ceq 'off') { return @() }
+  $found = @(Hits $axis)
+  if ($axisMode -cne 'added-lines') { return $found }
+  if ($null -eq $script:addedMap) {
+    $script:addedMap = Get-AddedLines $staged
     if ($script:addedLinesFailure) { Invoke-Bail "(staged) $script:addedLinesFailure" }
-    $dang = @($found | Where-Object {
-      $k = Resolve-RealPath $_.file
-      $null -ne $_.line -and $added.ContainsKey($k) -and $added[$k].Contains([int]$_.line)
-    })
-  } else { $dang = $found }
+  }
+  return @($found | Where-Object {
+    $k = Resolve-RealPath $_.file
+    $null -ne $_.line -and $script:addedMap.ContainsKey($k) -and $script:addedMap[$k].Contains([int]$_.line)
+  })
 }
+$dang = @(Get-AxisInScope 'dangling' $dangling)
+$selfF = @(Get-AxisInScope 'self_web_link' $selfLinks)
 foreach ($f in $integ)  { Write-Output "  [integrity/$($f.kind)] $($f.file): $($f.detail)" }
 foreach ($f in $strict) { Write-Output "  [strict/$($f.kind)] $($f.file): $($f.detail)" }
 foreach ($f in $dang)   { Write-Output "  [dangling] $($f.file): $($f.detail)" }
+foreach ($f in $selfF)  {
+  $where = if ($f.relative) { "use $($f.relative)" } else { "that file is not in this tree" }
+  Write-Output "  [self-link] $($f.file):$($f.line): $($f.href) -> $where"
+}
 if ($integ.Count -gt 0)  { Write-Output "darnlink-gate (staged): integrity failure in a file you're committing."; exit 2 }
 if ($strict.Count -gt 0) {
   # The suggestion the bash recipe prints, word for word: it writes only the staged files (and the
@@ -910,9 +970,14 @@ if ($strict.Count -gt 0) {
   Write-Output "   drops this gate's --exclude/--ignore-block, applying a different policy.)"
   exit 3
 }
+$failStaged = $false
 if ($dang.Count -gt 0 -and $dangling -cne 'warn') {
   Write-Output "darnlink-gate (staged): $($dang.Count) link(s) you are adding point at a path that does not exist. Fix the path, or drop the link if the target is gone."
-  exit 1
-}
-if ($dang.Count -gt 0) { Write-Output "darnlink-gate (staged): $($dang.Count) dangling link(s) - informational (dangling=warn)." }
+  $failStaged = $true
+} elseif ($dang.Count -gt 0) { Write-Output "darnlink-gate (staged): $($dang.Count) dangling link(s) - informational (dangling=warn)." }
+if ($selfF.Count -gt 0 -and $selfLinks -cne 'warn') {
+  Write-Output "darnlink-gate (staged): $($selfF.Count) link(s) you are adding use an absolute web URL for a file of this repository. Use the relative link shown above."
+  $failStaged = $true
+} elseif ($selfF.Count -gt 0) { Write-Output "darnlink-gate (staged): $($selfF.Count) self web link(s) - informational (self_links=warn)." }
+if ($failStaged) { exit 1 }
 Write-Output "darnlink-gate (staged): clean."; exit 0
