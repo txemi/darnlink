@@ -6,6 +6,8 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.42.0] — 2026-12-15
+
 ### Added
 
 - **`match-only:` names for a declared Forgejo.** In a `--forgejo` value (and a `forgejo_web` entry), a name
@@ -1720,7 +1722,9 @@ First public release.
 - Ships a [pre-commit](https://pre-commit.com/) hook (`darnlink`, `darnlink-repair`).
 - Format specification: [FORMAT.md](FORMAT.md) <!-- uuid: 9052d864-2a45-4ed4-8725-d8a394e7a7ef -->.
 
-[Unreleased]: https://github.com/txemi/darnlink/compare/v0.41.0...HEAD
+[Unreleased]: https://github.com/txemi/darnlink/compare/v0.42.0...HEAD
+[0.42.0]: https://github.com/txemi/darnlink/compare/v0.41.1...v0.42.0
+[0.41.1]: https://github.com/txemi/darnlink/compare/v0.41.0...v0.41.1
 [0.41.0]: https://github.com/txemi/darnlink/compare/v0.40.0...v0.41.0
 [0.40.0]: https://github.com/txemi/darnlink/compare/v0.39.0...v0.40.0
 [0.39.0]: https://github.com/txemi/darnlink/compare/v0.38.0...v0.39.0
