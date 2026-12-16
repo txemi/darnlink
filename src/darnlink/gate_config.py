@@ -47,6 +47,7 @@ DANGLING_VALUES = ("off", "", "0", "false", "no", "warn", "added-lines", "added_
 #: ECMA-262's does not. Same trick as `darnlink_types.linkml.yaml`.
 COUNT_PATTERN = r"^[0-9]+(?!\n)$"
 SHA256_PATTERN = r"^[0-9a-f]{64}(?!\n)$"
+SLUG_PATTERN = r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?!\n)$"
 NOTE_PREFIX = "_"
 
 # kind -> what the value must be. Each kind has its JSON Schema form (_kind_schema) and its run-time
@@ -62,6 +63,7 @@ NOTE_PREFIX = "_"
 #            it), so this is the one place where config_problems is stricter than the schema.
 #   globs    a list of non-empty strings
 #   sha256   64 lower-case hex characters
+#   slug     OWNER/REPO, ASCII letters, digits, `.`, `_` and `-` (the recipes ignore anything else, with a warning)
 #   text     a string (documentation keys the recipes ignore)
 KEYS: Dict[str, Tuple[str, str]] = {
     "ref": ("ref", "What uvx installs: `git+<url>@<tag or sha>`. Pin a published tag's SHA."),
@@ -82,6 +84,10 @@ KEYS: Dict[str, Tuple[str, str]] = {
     "create_readme_excludes": ("globs", "Extra directory globs for the create-readme pass only."),
     "dangling": ("dangling", "Links whose target does not exist: off, warn, added-lines or repo."),
     "dangling_max": ("count", "With dangling=repo, how many are tolerated (a budget). Default 0."),
+    "self_links": ("dangling", "Absolute web links to a file of this repository: off, warn, added-lines or repo "
+                               "(needs forgejo_web)."),
+    "own_repo": ("slug", "OWNER/REPO: how this repository is named on every forgejo_web server, for the "
+                         "self_links axis when no git remote says so."),
     "excludes": ("globs", "Directory-name globs to skip."),
     "ignore_blocks": ("globs", "Generated blocks <!-- NAME-start --> ... <!-- NAME-end --> to skip."),
     "recipe_sha256": ("sha256", "sha256 of recipes/darnlink-gate at `ref`. The installed bash recipe hands off "
@@ -117,6 +123,8 @@ def _kind_schema(kind: str) -> Dict[str, Any]:
         return {"type": "array", "items": {"type": "string", "minLength": 1}}
     if kind == "sha256":
         return {"type": "string", "pattern": SHA256_PATTERN}
+    if kind == "slug":
+        return {"type": "string", "pattern": SLUG_PATTERN}
     if kind == "text":
         return {"type": "string"}
     raise ValueError(f"unknown kind {kind!r}")
@@ -168,6 +176,9 @@ def _kind_problem(kind: str, value: Any) -> str:
     if kind == "sha256":
         ok = isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
         return "" if ok else "is not 64 lower-case hex characters"
+    if kind == "slug":
+        ok = isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", value)
+        return "" if ok else "is not OWNER/REPO (ASCII letters, digits, . _ -); the recipes ignore it"
     if kind == "text":
         return "" if isinstance(value, str) else "is not a string"
     raise ValueError(f"unknown kind {kind!r}")
