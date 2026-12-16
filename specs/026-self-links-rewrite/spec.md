@@ -41,8 +41,11 @@ reads the list, then re-runs it with `--write`.
   one: the `--branch` values when given, otherwise the checked-out branch (`git symbolic-ref`). On a
   detached HEAD there is no local branch, so nothing is rewritable unless `--branch` is given.
 - **FR-004**: Every other finding is skipped, with reason `other-branch` (a link to another branch may point
-  there on purpose), `target-missing`, or `no-local-branch` (detached HEAD and no `--branch`; a note on
-  stderr says to pass `--branch`).
+  there on purpose), `target-missing`, `no-local-branch` (detached HEAD and no `--branch`; a note on
+  stderr says to pass `--branch`), `raw-url` (a `…/raw/…` link serves the file as itself, e.g. an HTML report
+  as a page; a relative link would open the source view, so the rewrite would change what the link does),
+  or `query-string` (the rewrite would drop it, e.g. `?display=source`). `check` keeps reporting these two
+  kinds as self links: only the rewrite leaves them alone.
 - **FR-005**: Dry-run (default) prints one line per finding, `file:line: <href> -> <relative>` or
   `file:line: <href> (skipped: <reason>)`, then a summary line. It never writes and exits 0 (1 only on a
   usage error).

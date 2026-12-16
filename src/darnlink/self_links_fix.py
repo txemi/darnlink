@@ -9,11 +9,18 @@ import re
 import sys
 from pathlib import Path
 from typing import List, Optional, Sequence
+from urllib.parse import urlsplit
 
 #: A finding is skipped, never rewritten, for one of these reasons.
 OTHER_BRANCH = "other-branch"
 NO_LOCAL_BRANCH = "no-local-branch"
 TARGET_MISSING = "target-missing"
+# A `raw/` link is written on purpose (Forgejo serves the file as itself, e.g. an HTML report as a
+# page); a relative link would open the source view instead. A query string (`?display=source`)
+# would be dropped by the rewrite. Both change what the link does, so both are left alone.
+RAW_URL = "raw-url"
+QUERY_STRING = "query-string"
+_VIEW_SEGMENT_RE = re.compile(r"/(src|raw)/(?:branch|tag|commit)/")  # the FIRST one is the view kind
 
 
 def _current_branch(top: Path) -> Optional[str]:
@@ -27,6 +34,12 @@ def _decide(finding, local: frozenset, detached: bool = False) -> Optional[str]:
     """None when the finding is rewritable, else the skip reason."""
     if finding.relative is None or finding.href_span is None:
         return TARGET_MISSING
+    parts = urlsplit(finding.href)
+    view = _VIEW_SEGMENT_RE.search(parts.path)
+    if view and view.group(1) == "raw":
+        return RAW_URL
+    if parts.query:
+        return QUERY_STRING
     if finding.branch not in local:
         return NO_LOCAL_BRANCH if detached else OTHER_BRANCH
     return None

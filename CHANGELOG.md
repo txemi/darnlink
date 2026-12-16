@@ -14,7 +14,8 @@ All notable changes to darnlink are documented here. The format is based on
   links and in reference definitions, keeps encoding and line endings, and turns a same-line
   `<!-- web-uuid: X -->` comment into `<!-- uuid: X -->` so the link stays anchored. Only links to the checked-out
   branch (or to the `--branch` values, repeatable) whose target exists are rewritten; a link to another branch is
-  skipped as `other-branch`, a missing target as `target-missing`. `--json` gives the list with its action and
+  skipped as `other-branch`, a missing target as `target-missing`, a `raw/` link as `raw-url` (it serves the
+  file as itself, e.g. an HTML report as a page) and a link with a query string as `query-string`. `--json` gives the list with its action and
   reason. Takes `--forgejo`, `--own-repo` and `--exclude` as `check` does. `check`'s self-link axis now also
   recognises reference definitions (`[id]: https://...`, not footnotes and not inside a paragraph), so its
   `self_web_link` payload includes them. Also takes `--ignore-block`; a detached HEAD without `--branch` skips

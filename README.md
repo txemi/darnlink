@@ -175,7 +175,8 @@ darnlink self-links --forgejo https://forge.example --own-repo owner/repo --writ
 ```
 
 Only links to the checked-out branch (or to `--branch NAME`, repeatable) whose target exists are rewritten; links
-to another branch (`other-branch`) or to a missing file (`target-missing`) are listed as skipped. A
+to another branch (`other-branch`), to a missing file (`target-missing`), `raw/` links (`raw-url`: they serve
+the file as itself, e.g. an HTML page) and links with a query string (`query-string`) are listed as skipped. A
 `<!-- web-uuid: X -->` comment right after a rewritten link becomes `<!-- uuid: X -->`. `--json` prints the list.
 It never touches the network.
 

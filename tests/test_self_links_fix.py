@@ -121,7 +121,7 @@ def test_reference_definition_is_rewritten(tmp_path, capsys):
     _repo(tmp_path)
     _w(tmp_path / "docs" / "a.md",
        f"see [the x][x]\n\n[x]: {BASE}/src/branch/main/x.md <!-- web-uuid: {UUID} -->\n"
-       f"[y]: <{BASE}/raw/branch/main/docs/y.md#top>\n")
+       f"[y]: <{BASE}/src/branch/main/docs/y.md#top>\n")
     code, out, _ = _run(tmp_path, capsys, "--write")
     assert code == 0
     assert (tmp_path / "docs" / "a.md").read_text() == (
@@ -223,3 +223,37 @@ def test_detached_head_reason_and_note(tmp_path, capsys):
     _w(tmp_path / "a.md", f"[x]({BASE}/src/branch/main/x.md)\n")
     code, out, err = _run(tmp_path, capsys)
     assert "(skipped: no-local-branch)" in out and "detached HEAD" in err and "--branch" in err
+
+
+def test_raw_link_is_skipped(tmp_path, capsys):
+    # Review of #74: a `raw/` link serves the file as itself (an HTML report as a page); a relative
+    # link would open the source view instead, so the rewrite would change what the link does.
+    _repo(tmp_path)
+    _w(tmp_path / "informes" / "a.html", "<p>a</p>\n")
+    _w(tmp_path / "docs" / "a.md", f"[r]({BASE}/raw/branch/main/informes/a.html)\n")
+    before = (tmp_path / "docs" / "a.md").read_bytes()
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0 and "(skipped: raw-url)" in out
+    assert (tmp_path / "docs" / "a.md").read_bytes() == before
+
+
+def test_link_with_query_string_is_skipped(tmp_path, capsys):
+    # Review of #74: `?display=source` would be dropped by the rewrite; the fragment alone is fine.
+    _repo(tmp_path)
+    _w(tmp_path / "docs" / "a.md",
+       f"[q]({BASE}/src/branch/main/x.md?display=source#L3)\n[f]({BASE}/src/branch/main/x.md#top)\n")
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0 and "(skipped: query-string)" in out
+    assert (tmp_path / "docs" / "a.md").read_text() == \
+        f"[q]({BASE}/src/branch/main/x.md?display=source#L3)\n[f](../x.md#top)\n"
+
+
+def test_directory_named_raw_inside_a_src_link_is_still_rewritten(tmp_path, capsys):
+    # Only the view segment right after owner/repo decides: a folder called `raw/branch` deeper in
+    # the path does not make a `src/` link a raw one.
+    _repo(tmp_path)
+    _w(tmp_path / "raw" / "branch" / "z.md", "# z\n")
+    _w(tmp_path / "a.md", f"[z]({BASE}/src/branch/main/raw/branch/z.md)\n")
+    code, out, _ = _run(tmp_path, capsys, "--write")
+    assert code == 0 and "rewrote 1 link(s)" in out
+    assert (tmp_path / "a.md").read_text() == "[z](raw/branch/z.md)\n"
