@@ -435,6 +435,38 @@ case "$DANGLING_MAX" in
     echo "darnlink-gate: dangling_max='$DANGLING_MAX' is not a non-negative integer — using 0." >&2
     DANGLING_MAX=0 ;;
 esac
+# SELF_LINKS (opt-in, default off): absolute web links to a file of THIS repository, which should be
+# relative (darnlink feature 024, the `self_web_link` axis of `check`; gate knob: feature 025). Same
+# four settings and the same reasoning as `dangling` above, because the axis has the same adoption
+# problem (a repo already carries such links):
+#   off | warn | added-lines | repo.
+# It needs `forgejo_web` (the server names the axis recognises; `match-only:` names allowed) and,
+# unless a git remote already names this repo on one of them, `own_repo` ("OWNER/REPO"). Both are
+# handed to `check` ONLY when the axis is on, and neither touches the network. No `self_links_max`
+# budget: `added-lines` already is the adoption rung, and a budget would be a second knob for the
+# same thing.
+SELF_LINKS="${DARNLINK_GATE_SELF_LINKS:-$(read_cfg self_links off)}"
+case "${SELF_LINKS,,}" in
+  off|""|0|false|no) SELF_LINKS=off ;;
+  warn) SELF_LINKS=warn ;;
+  added-lines|added_lines) SELF_LINKS=added-lines ;;
+  repo|all|on|1|true|yes) SELF_LINKS=repo ;;
+  *) echo "darnlink-gate: unknown self_links=$SELF_LINKS (use off|warn|added-lines|repo) — treating as off." >&2; SELF_LINKS=off ;;
+esac
+SL_ARGS=()
+if [ "$SELF_LINKS" != off ]; then
+  for fj in "${FORGEJO_WEB[@]}"; do [ -n "$fj" ] && SL_ARGS+=(--forgejo "$fj"); done
+  if [ "${#SL_ARGS[@]}" -eq 0 ]; then
+    echo "darnlink-gate: self_links needs forgejo_web (the server names the axis recognises) — treating self_links as off." >&2
+    SELF_LINKS=off
+  else
+    OWN_REPO="$(read_cfg own_repo "")"
+    if [ -n "$OWN_REPO" ]; then
+      if [[ "$OWN_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then SL_ARGS+=(--own-repo "$OWN_REPO")
+      else echo "darnlink-gate: own_repo='$OWN_REPO' is not OWNER/REPO — ignoring it." >&2; fi
+    fi
+  fi
+fi
 mapfile -t EXCLUDES < <(read_cfg excludes "")
 mapfile -t IGNORE_BLOCKS < <(read_cfg ignore_blocks "")
 # CREATE_README_EXCLUDES: extra directory globs that apply ONLY to the create-readme pass (see the
@@ -668,14 +700,16 @@ fi
 # not evaluate); the offending files go to stderr for the human. `--create-readme` implies
 # `--create-frontmatter`, so the JSON also carries `robustify` findings — we deliberately keep only
 # `create_readme`, which is what keeps the mirror's dir-links from flooding in as robustify offenders.
-# Dangling axis (015). Prints one line per finding on stdout as `file<TAB>line<TAB>detail`, or the
-# single token ERR if it could not be evaluated — same contract as create_readme_offenders, so the
-# caller can apply the never-turn-a-red-gate-green rule.
-dangling_findings() {
+# One axis of `check --json` (dangling 015, self_web_link 024). Prints one line per finding on stdout as
+# `file<TAB>line<TAB>detail<TAB>href<TAB>relative` (a missing value is a lone \x01, so that tab-splitting
+# cannot collapse an empty field), or the single token ERR if it could not be evaluated — the
+# caller can then apply the never-turn-a-red-gate-green rule. Extra arguments go to `check`.
+axis_findings() {
   [ -n "$PY" ] || { echo ERR; return 0; }
+  local axis="$1"; shift
   local json jrc tmp
   set +e
-  json="$(run check . --json "${DL_ARGS[@]}" 2>/dev/null)"; jrc=$?
+  json="$(run check . --json "${DL_ARGS[@]}" "$@" 2>/dev/null)"; jrc=$?
   set -e
   if [ "$jrc" -gt 3 ] || [ -z "$json" ]; then echo ERR; return 0; fi
   # Temp file, not env/argv: a whole-repo dump on a large consumer runs to megabytes (see above).
@@ -685,7 +719,7 @@ dangling_findings() {
   # commit leaks once per commit).
   local out prc
   set +e
-  out="$("$PY" - "$tmp" <<'PY'
+  out="$("$PY" - "$tmp" "$axis" <<'PY'
 import json, sys
 sys.stdout.reconfigure(newline="\n")  # Windows: print() would emit \r\n and the CR travels glued to every value
 try:
@@ -693,8 +727,11 @@ try:
         data = json.load(fh)
 except Exception:
     print("ERR"); sys.exit(0)
-for f in data.get("dangling", {}).get("findings", []):
-    print(f"{f.get('file','')}\t{f.get('line') or ''}\t{f.get('detail','')}")
+def g(f, k):
+    v = f.get(k)
+    return "\x01" if v is None or v == "" else str(v)
+for f in data.get(sys.argv[2], {}).get("findings", []):
+    print("\t".join(g(f, k) for k in ("file", "line", "detail", "href", "relative")))
 PY
 )"; prc=$?
   set -e
@@ -722,7 +759,7 @@ create_readme_offenders() {
   # ignore-links finding too and can run to megabytes, well past ARG_MAX (a big mirror is exactly the case
   # this feature exists for). The path is short; python reads the file.
   tmp="$(mktemp)"; printf '%s' "$json" > "$tmp"
-  # Same capture-then-clean-then-speak order as dangling_findings(): cleaning up only on the success
+  # Same capture-then-clean-then-speak order as axis_findings(): cleaning up only on the success
   # path leaks the temp file whenever python fails, because `set -e` leaves before the `rm`.
   # (stderr is NOT captured — the per-offender lines are meant to reach the user as they are printed.)
   local out prc
@@ -946,7 +983,7 @@ if [ "$SCOPE" != "staged" ]; then
   # Dangling axis, whole-repo. `added-lines` has no meaning without a staged diff, so here it reads as
   # `warn`: the ratchet belongs to the pre-commit surface, and the wall must not invent a scope.
   if [ "$DANGLING" != off ]; then
-    dl_out="$(dangling_findings)"
+    dl_out="$(axis_findings dangling)"
     if [ "$dl_out" = "ERR" ]; then
       if [ "$rc" -ne 0 ]; then
         echo "darnlink-gate: dangling axis could not run, but the core gate is already failing (rc=$rc) — keeping it." >&2
@@ -956,7 +993,9 @@ if [ "$SCOPE" != "staged" ]; then
     fi
     dl_n=0; [ -n "$dl_out" ] && dl_n="$(printf '%s\n' "$dl_out" | grep -c . || true)"
     if [ "$dl_n" -gt 0 ]; then
-      printf '%s\n' "$dl_out" | while IFS=$'\t' read -r df dline ddet; do
+      printf '%s\n' "$dl_out" | while IFS=$'\t' read -r df dline ddet dhref drel; do
+        # A lone \x01 marks an empty field (it keeps tab-splitting from collapsing it): print it empty.
+        for v in df dline ddet dhref drel; do [ "${!v}" = $'\x01' ] && printf -v "$v" '%s' ''; done
         echo "  [dangling] $df: $ddet" >&2
       done
     fi
@@ -985,6 +1024,35 @@ if [ "$SCOPE" != "staged" ]; then
         fi
       else
         echo "darnlink-gate: $dl_n dangling link(s) — informational (dangling=$DANGLING; does not fail the gate)." >&2
+      fi
+    fi
+  fi
+  # Self-links axis, whole-repo. Same reading as dangling: `added-lines` has no staged diff here, so it
+  # reads as `warn`; only `repo` fails.
+  if [ "$SELF_LINKS" != off ]; then
+    sl_out="$(axis_findings self_web_link "${SL_ARGS[@]}")"
+    if [ "$sl_out" = "ERR" ]; then
+      if [ "$rc" -ne 0 ]; then
+        echo "darnlink-gate: self_links axis could not run, but the core gate is already failing (rc=$rc) — keeping it." >&2
+        exit "$rc"
+      fi
+      bail "self_links pass could not run (darnlink unreachable or python3 missing)"
+    fi
+    sl_n=0; [ -n "$sl_out" ] && sl_n="$(printf '%s\n' "$sl_out" | grep -c . || true)"
+    if [ "$sl_n" -gt 0 ]; then
+      printf '%s\n' "$sl_out" | while IFS=$'\t' read -r sf sline sdet shref srel; do
+        for v in sf sline sdet shref; do [ "${!v}" = $'\x01' ] && printf -v "$v" '%s' ''; done
+        if [ "$srel" = $'\x01' ]; then
+          echo "  [self-link] $sf:$sline: $shref -> that file is not in this tree" >&2
+        else
+          echo "  [self-link] $sf:$sline: $shref -> use $srel" >&2
+        fi
+      done
+      if [ "$SELF_LINKS" = repo ]; then
+        echo "darnlink-gate: $sl_n absolute web link(s) point at a file of this repository — use the relative link (self_links axis)." >&2
+        [ "$rc" -eq 0 ] && rc=1
+      else
+        echo "darnlink-gate: $sl_n self web link(s) — informational (self_links=$SELF_LINKS; does not fail the gate)." >&2
       fi
     fi
   fi
@@ -1022,7 +1090,7 @@ rm -f -- "$stg_list"
 # darnlink check exits 0/2/3 on findings (expected — we still get JSON); only rc>3 (e.g. 127) is
 # "unreachable". Don't let set -e or a findings-exit trip the fail-open path.
 set +e
-DL_JSON="$(run check . --json "${DL_ARGS[@]}" 2>/dev/null)"; rc=$?
+DL_JSON="$(run check . --json "${DL_ARGS[@]}" "${SL_ARGS[@]}" 2>/dev/null)"; rc=$?
 set -e
 if [ "$rc" -gt 3 ] || [ -z "$DL_JSON" ]; then
   bail "(staged) darnlink unreachable (rc=$rc)"
@@ -1040,7 +1108,7 @@ DL_ADDED_FILE="$(mktemp)"
 # Best-effort cleanup on every exit path, including the failure ones (`set -e`, a signal).
 trap 'rm -f "$stg_list" "$DL_JSON_FILE" "$DL_STAGED_FILE" "$DL_ADDED_FILE"' EXIT
 export DL_JSON_FILE DL_STAGED_FILE DL_ADDED_FILE
-export DL_ROOT="$root" DL_REF="$REF" DL_MODE="$MODE" DL_DANGLING="$DANGLING"
+export DL_ROOT="$root" DL_REF="$REF" DL_MODE="$MODE" DL_DANGLING="$DANGLING" DL_SELF_LINKS="$SELF_LINKS"
 
 # The SAME --exclude/--ignore-block this run was configured with, shell-quoted, so the command the
 # error message suggests can carry them. Without this the suggestion applies a DIFFERENT policy
@@ -1051,7 +1119,7 @@ export DL_ARGS_STR
 # The added-lines ratchet needs the LINES this commit adds, and git lives here, not in darnlink
 # (spec 008, Option B). `-U0` gives hunks with no context, so every `+` line in the header range is
 # genuinely new. Collected per staged file as `path:start,count`.
-if [ "$DANGLING" = added-lines ]; then
+if [ "$DANGLING" = added-lines ] || [ "$SELF_LINKS" = added-lines ]; then
   # A git that fails here is "could not look", as for the staged list: an empty set would let every
   # added dangling link through. `--literal-pathspecs`: the name is a file, not a glob (`a*.md` would
   # also pull the hunks of `ab.md`). The name never goes inside a sed expression: a `#` would break it
@@ -1094,17 +1162,17 @@ def hits(axis):
 integ = hits("integrity")
 strict = [] if mode == "repair" else hits("strict")   # mode=repair gates on integrity only
 
-# --- dangling axis (015) ---------------------------------------------------------------------
-# `added-lines` is the rung that makes this adoptable: judge only the lines the commit ADDS, so
+# --- the axes judged by scope: dangling (015) and self_web_link (024) ---------------------------
+# `added-lines` is the rung that makes these adoptable: judge only the lines the commit ADDS, so
 # years of existing debt never block anyone and nothing new gets in. Per-FILE was tried and is not
-# enough — editing one line of a README that already carries old danglers would block the commit,
+# enough — editing one line of a README that already carries old findings would block the commit,
 # and a gate people bypass gates nothing.
-dangling_mode = os.environ.get("DL_DANGLING", "off")
-dangling = []
-if dangling_mode != "off":
-    found = hits("dangling")
-    if dangling_mode == "added-lines":
-        added = {}   # realpath -> set of added line numbers
+_added = None
+def added_lines():
+    """realpath -> set of the line numbers this commit adds (parsed once, shared by both axes)."""
+    global _added
+    if _added is None:
+        _added = {}
         for row in _read("DL_ADDED_FILE").split("\n"):
             if not row.strip():
                 continue
@@ -1117,15 +1185,29 @@ if dangling_mode != "off":
             # `+N @@` with no count means exactly one line; `+N,0` is a pure deletion (adds nothing).
             count_i = 1 if count == "" else int(count)
             key = os.path.realpath(os.path.join(root, path))
-            added.setdefault(key, set()).update(range(start_i, start_i + count_i))
-        dangling = [f for f in found
-                    if f.get("line") in added.get(os.path.realpath(f["file"]), ())]
-    else:
-        dangling = found
+            _added.setdefault(key, set()).update(range(start_i, start_i + count_i))
+    return _added
+
+def in_scope(axis, axis_mode):
+    if axis_mode == "off":
+        return []
+    found = hits(axis)
+    if axis_mode == "added-lines":
+        added = added_lines()
+        return [f for f in found if f.get("line") in added.get(os.path.realpath(f["file"]), ())]
+    return found
+
+dangling_mode = os.environ.get("DL_DANGLING", "off")
+self_mode = os.environ.get("DL_SELF_LINKS", "off")
+dangling = in_scope("dangling", dangling_mode)
+self_links = in_scope("self_web_link", self_mode)
 
 for f in integ:  print(f"  [integrity/{f['kind']}] {f['file']}: {f['detail']}")
 for f in strict: print(f"  [strict/{f['kind']}] {f['file']}: {f['detail']}")
 for f in dangling: print(f"  [dangling] {f['file']}: {f['detail']}")
+for f in self_links:
+    where = f"use {f['relative']}" if f.get("relative") else "that file is not in this tree"
+    print(f"  [self-link] {f['file']}:{f['line']}: {f['href']} -> {where}")
 
 if integ:  print("darnlink-gate (staged): integrity failure in a file you're committing."); sys.exit(2)
 if strict:
@@ -1153,11 +1235,20 @@ if strict:
     print("  (Do NOT run a bare `darnlink . --robustify --write`: it rewrites the whole repo and")
     print("   drops this gate's --exclude/--ignore-block, applying a different policy.)")
     sys.exit(3)
+fail = False
 if dangling and dangling_mode != "warn":
     print(f"darnlink-gate (staged): {len(dangling)} link(s) you are adding point at a path that does "
           "not exist. Fix the path, or drop the link if the target is gone.")
-    sys.exit(1)
-if dangling:
+    fail = True
+elif dangling:
     print(f"darnlink-gate (staged): {len(dangling)} dangling link(s) — informational (dangling=warn).")
+if self_links and self_mode != "warn":
+    print(f"darnlink-gate (staged): {len(self_links)} link(s) you are adding use an absolute web URL "
+          "for a file of this repository. Use the relative link shown above.")
+    fail = True
+elif self_links:
+    print(f"darnlink-gate (staged): {len(self_links)} self web link(s) — informational (self_links=warn).")
+if fail:
+    sys.exit(1)
 print("darnlink-gate (staged): clean."); sys.exit(0)
 PY

@@ -19,6 +19,15 @@ All notable changes to darnlink are documented here. The format is based on
   axis on and `--own-repo OWNER/REPO` names this repo on those servers, for clones whose remote is a bare IP or an
   ssh alias; neither touches the network. With `--forgejo` and no identity the axis says on stderr that it is inert.
 
+- **Gate-recipe knob for self web links.** Both `darnlink-gate` recipes read two new keys of
+  `darnlink-gate.json`: `self_links` (`off` default, `warn`, `added-lines`, `repo`, same handling as `dangling`;
+  env `DARNLINK_GATE_SELF_LINKS`) and `own_repo` (`OWNER/REPO`). With the axis on, the recipe passes the declared
+  `forgejo_web` names as `--forgejo` and `own_repo` as `--own-repo` to `check` and judges the `self_web_link`
+  findings: `warn` never fails, `added-lines` (staged scope) fails only on lines the commit adds, `repo` fails on
+  any. Each finding is printed with the relative link to use. Without `forgejo_web` the axis is off, with a
+  warning. The staged added-lines intersection is now one helper shared with `dangling`. Both keys are in the
+  gate-config schema and `darnlink gate-config`.
+
 ## [0.42.0] — 2026-12-15
 
 ### Added

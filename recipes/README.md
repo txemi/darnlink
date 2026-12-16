@@ -46,6 +46,27 @@ is that orchestration in one place; a consumer carries only a tiny config + a 3-
   `darnlink-gate.ps1` gates it too, with the same settings and budget (from 0.31; before, it
   ignored the key).
 
+- `self_links` and `own_repo` (opt-in, **default `off`**) → gate on absolute web links to a file of the
+  *same* repository (feature 025, for the `self_web_link` axis of `check`, feature 024). Same four
+  settings and the same adoption reasoning as `dangling`:
+
+  | `self_links` | Behaviour |
+  |---|---|
+  | `off` *(default)* | the axis is not asked for; upgrading the pin changes no verdict. |
+  | `warn` | listed, never fails. |
+  | `added-lines` | fails only on findings on lines **this commit adds** (`scope=staged`); in a whole-repo run it reads as `warn`, as `dangling` does. |
+  | `repo` | fails on **any** finding. |
+
+  Each finding prints as `[self-link] file:line: <href> -> use <relative>` (or says the target is not
+  in this tree). The axis needs `forgejo_web` (the server names it recognises, `match-only:` names
+  included): the recipe passes them to `check` as `--forgejo`, and `own_repo` (`OWNER/REPO`, optional
+  when a git remote already names this repo on one of those servers) as `--own-repo`, **only when
+  `self_links` is not `off`**. Neither makes a network call on `check`. `self_links` on without
+  `forgejo_web` prints one warning and counts as `off`; a value that is not one of the four, or an
+  `own_repo` that is not `OWNER/REPO`, is warned about and ignored. Env override:
+  `DARNLINK_GATE_SELF_LINKS`. There is no `self_links_max` budget: `added-lines` is the adoption rung.
+  Both recipes support it.
+
 - `web` (opt-in, **default off**, `mode=max` only) → adds a whole-repo `web-check --online` pass:
   cross-repo Markdown links to **other GitHub repos** must resolve to the destination file's `uuid`,
   read over the network and anchored with `<!-- web-uuid: X -->`.
