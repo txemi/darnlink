@@ -297,6 +297,32 @@ if ($selfLinks -cne 'off') {
     }
   }
 }
+# SELF_LINKS_EXCLUDES (feature 027): repo-relative path prefixes whose files are exempt from the self_links
+# axis ONLY. Plain paths, no globs, optional trailing `/`, matched on whole path components. Invalid entries
+# (empty, absolute, containing `..`, glob characters) are ignored with a warning. Same as the bash recipe.
+$selfLinksExcludes = @()
+if ($selfLinks -cne 'off') {
+  foreach ($e in @(CfgList 'self_links_excludes' | Where-Object { $_ })) {
+    $e = ([string]$e).Replace('\', '/')
+    if ($e.StartsWith('./')) { $e = $e.Substring(2) }
+    $e = $e.TrimEnd('/')
+    if ($e -ceq '' -or $e.StartsWith('/') -or $e -cmatch '(^|/)\.\.(/|$)' -or $e -cmatch '[*?\[]') {
+      Write-Warning "darnlink-gate: self_links_excludes entry '$e' is not a repo-relative path without '..' or globs - ignoring it."
+    } else { $selfLinksExcludes += $e }
+  }
+}
+function Test-SelfExempt($f) {
+  if ($selfLinksExcludes.Count -eq 0) { return $false }
+  $cmp = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $full = [IO.Path]::GetFullPath((Join-Path $root ([string]$f.file))).Replace('\', '/')
+  $base = ([IO.Path]::GetFullPath($root)).Replace('\', '/').TrimEnd('/') + '/'
+  if (-not $full.StartsWith($base, $cmp)) { return $false }
+  $rel = $full.Substring($base.Length)
+  foreach ($p in $selfLinksExcludes) {
+    if ($rel.Equals($p, $cmp) -or $rel.StartsWith($p + '/', $cmp)) { return $true }
+  }
+  return $false
+}
 # CREATE_README_EXCLUDES: extra directory globs that apply ONLY to the create-readme pass, on top of
 # `excludes` — so a `mirrors/` tree gets no invented README yet keeps its inbound links validated.
 $createReadmeExcludes = CfgList 'create_readme_excludes'
@@ -762,6 +788,11 @@ if ($scope -cne 'staged') {
       }
       Invoke-Bail "self_links pass could not run (darnlink unreachable)"
     }
+    $slAll = $script:axisFindings.Count
+    $script:axisFindings = @($script:axisFindings | Where-Object { -not (Test-SelfExempt $_) })
+    if ($slAll -gt $script:axisFindings.Count) {
+      [Console]::Error.WriteLine("darnlink-gate: $($slAll - $script:axisFindings.Count) self web link(s) exempted by self_links_excludes.")
+    }
     $slN = $script:axisFindings.Count
     if ($slN -gt 0) {
       foreach ($f in $script:axisFindings) {
@@ -945,6 +976,11 @@ function Get-AxisInScope([string]$axis, [string]$axisMode) {
 }
 $dang = @(Get-AxisInScope 'dangling' $dangling)
 $selfF = @(Get-AxisInScope 'self_web_link' $selfLinks)
+if ($selfLinksExcludes.Count -gt 0) {
+  $selfAll = $selfF.Count
+  $selfF = @($selfF | Where-Object { -not (Test-SelfExempt $_) })
+  if ($selfAll -gt $selfF.Count) { Write-Output "darnlink-gate (staged): $($selfAll - $selfF.Count) self web link(s) exempted by self_links_excludes." }
+}
 foreach ($f in $integ)  { Write-Output "  [integrity/$($f.kind)] $($f.file): $($f.detail)" }
 foreach ($f in $strict) { Write-Output "  [strict/$($f.kind)] $($f.file): $($f.detail)" }
 foreach ($f in $dang)   { Write-Output "  [dangling] $($f.file): $($f.detail)" }

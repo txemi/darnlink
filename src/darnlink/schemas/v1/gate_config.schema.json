@@ -287,6 +287,14 @@
       ],
       "description": "Absolute web links to a file of this repository: off, warn, added-lines or repo (needs forgejo_web)."
     },
+    "self_links_excludes": {
+      "description": "Repo-relative path prefixes whose files are exempt from the self_links axis only (e.g. an imported copy of another repository).",
+      "items": {
+        "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^*?\\[\\n]+(?!\\n)$",
+        "type": "string"
+      },
+      "type": "array"
+    },
     "web": {
       "anyOf": [
         {

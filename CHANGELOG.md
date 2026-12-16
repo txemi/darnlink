@@ -6,6 +6,15 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Gate recipes: `self_links_excludes`, path prefixes exempt from the `self_links` axis only.** For a monorepo
+  that carries an imported copy of another repository, whose files link to this repository's files with absolute
+  URLs on purpose. Plain repo-relative paths (no globs), matched on whole path components; a note says how many
+  findings were exempted; invalid entries are warned about and ignored. `excludes` is unchanged (it drops a
+  subtree from every axis); the core `check` output is unchanged. Both recipes; the key is in the published
+  `gate_config` schema (feature 027).
+
 ## [0.43.0] — 2026-12-16
 
 ### Added

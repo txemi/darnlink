@@ -131,6 +131,11 @@
 #     the integrity/robustify axes — inbound links INTO the mirror must still validate. Absent = empty =
 #     old behavior. When non-empty in mode=max, create-readme moves out to the separate pass so the excludes
 #     never leak into robustify (folding it in would drop mirror dir-links from robustify too — wrong).
+#   self_links_excludes (default []): repo-relative path PREFIXES whose files are exempt from the self_links
+#     axis ONLY (every other check still runs on them). For an imported copy of another repository, whose
+#     files link to this repo's files with absolute URLs on purpose. Plain paths, no globs, optional
+#     trailing `/`, matched on whole path components (`a/b` does not cover `a/bc`). A note says how many
+#     findings were exempted. Invalid entries (absolute, `..`, glob characters) are ignored with a warning.
 # ⚠️ In CI prefer the ENV VAR over the json key: reading the json needs python3, so if python3 is
 #    missing the key is silently lost — and "python3 missing" is one of the very cases fail-closed
 #    exists to catch. `DARNLINK_GATE_FAIL_CLOSED=1` is read by the shell and always applies.
@@ -467,6 +472,25 @@ if [ "$SELF_LINKS" != off ]; then
     fi
   fi
 fi
+# SELF_LINKS_EXCLUDES (feature 027): repo-relative PATH PREFIXES whose files are exempt from the self_links
+# axis ONLY (every other check still runs on them). For an imported copy of another repository, whose
+# files link to this repo's files with absolute URLs on purpose. Plain paths, no globs; a trailing `/`
+# is optional; matched on whole path components (`a/b` does not cover `a/bc`). Invalid entries (empty,
+# absolute, containing `..`, with glob characters) are ignored with a warning.
+SELF_LINKS_EXCLUDES=""
+if [ "$SELF_LINKS" != off ]; then
+  mapfile -t _sle < <(read_cfg self_links_excludes "")
+  for e in "${_sle[@]}"; do
+    [ -n "$e" ] || continue
+    e="${e#./}"; e="${e%/}"
+    if [ -z "$e" ] || [[ "$e" == /* ]] || [[ "$e" =~ (^|/)\.\.(/|$) ]] || [[ "$e" == *[\*\?\[]* ]]; then
+      echo "darnlink-gate: self_links_excludes entry '$e' is not a repo-relative path without '..' or globs — ignoring it." >&2
+      continue
+    fi
+    SELF_LINKS_EXCLUDES+="$e"$'\n'
+  done
+fi
+export SELF_LINKS_EXCLUDES
 mapfile -t EXCLUDES < <(read_cfg excludes "")
 mapfile -t IGNORE_BLOCKS < <(read_cfg ignore_blocks "")
 # CREATE_README_EXCLUDES: extra directory globs that apply ONLY to the create-readme pass (see the
@@ -719,7 +743,7 @@ axis_findings() {
   # commit leaks once per commit).
   local out prc
   set +e
-  out="$("$PY" - "$tmp" "$axis" <<'PY'
+  out="$(DL_ROOT_DIR="$root" "$PY" - "$tmp" "$axis" <<'PY'
 import json, sys
 sys.stdout.reconfigure(newline="\n")  # Windows: print() would emit \r\n and the CR travels glued to every value
 try:
@@ -730,8 +754,23 @@ except Exception:
 def g(f, k):
     v = f.get(k)
     return "\x01" if v is None or v == "" else str(v)
+import os
+prefixes = [p for p in os.environ.get("SELF_LINKS_EXCLUDES", "").split("\n") if p]
+root = os.path.realpath(os.environ.get("DL_ROOT_DIR") or ".")
+def exempt(f):
+    """feature 027: the linking file lies at or under a self_links_excludes prefix (whole components)."""
+    if sys.argv[2] != "self_web_link" or not prefixes:
+        return False
+    rel = os.path.relpath(os.path.realpath(os.path.join(root, f.get("file", ""))), root).replace(os.sep, "/")
+    return any(rel == p or rel.startswith(p + "/") for p in prefixes)
+skipped = 0
 for f in data.get(sys.argv[2], {}).get("findings", []):
+    if exempt(f):
+        skipped += 1
+        continue
     print("\t".join(g(f, k) for k in ("file", "line", "detail", "href", "relative")))
+if skipped:
+    print(f"darnlink-gate: {skipped} self web link(s) exempted by self_links_excludes.", file=sys.stderr)
 PY
 )"; prc=$?
   set -e
@@ -1107,7 +1146,7 @@ DL_STAGED_FILE="$(mktemp)"; printf '%s\0' "${STAGED[@]}" > "$DL_STAGED_FILE"   #
 DL_ADDED_FILE="$(mktemp)"
 # Best-effort cleanup on every exit path, including the failure ones (`set -e`, a signal).
 trap 'rm -f "$stg_list" "$DL_JSON_FILE" "$DL_STAGED_FILE" "$DL_ADDED_FILE"' EXIT
-export DL_JSON_FILE DL_STAGED_FILE DL_ADDED_FILE
+export DL_JSON_FILE DL_STAGED_FILE DL_ADDED_FILE SELF_LINKS_EXCLUDES
 export DL_ROOT="$root" DL_REF="$REF" DL_MODE="$MODE" DL_DANGLING="$DANGLING" DL_SELF_LINKS="$SELF_LINKS"
 
 # The SAME --exclude/--ignore-block this run was configured with, shell-quoted, so the command the
@@ -1201,6 +1240,16 @@ dangling_mode = os.environ.get("DL_DANGLING", "off")
 self_mode = os.environ.get("DL_SELF_LINKS", "off")
 dangling = in_scope("dangling", dangling_mode)
 self_links = in_scope("self_web_link", self_mode)
+# feature 027: self_links_excludes drops findings of files under an exempt path prefix (this axis only).
+_prefixes = [p for p in os.environ.get("SELF_LINKS_EXCLUDES", "").split("\n") if p]
+def _exempt(f):
+    rel = os.path.relpath(os.path.realpath(f["file"]), os.path.realpath(root)).replace(os.sep, "/")
+    return any(rel == p or rel.startswith(p + "/") for p in _prefixes)
+if _prefixes:
+    _kept = [f for f in self_links if not _exempt(f)]
+    if len(_kept) != len(self_links):
+        print(f"darnlink-gate (staged): {len(self_links) - len(_kept)} self web link(s) exempted by self_links_excludes.")
+    self_links = _kept
 
 for f in integ:  print(f"  [integrity/{f['kind']}] {f['file']}: {f['detail']}")
 for f in strict: print(f"  [strict/{f['kind']}] {f['file']}: {f['detail']}")

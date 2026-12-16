@@ -1408,3 +1408,99 @@ def test_gate_root_that_is_not_a_directory_is_a_usage_error(sandbox):
     assert r.returncode == 1
     assert "DARNLINK_GATE_ROOT" in r.stderr
 
+
+
+# --- self_links_excludes (027): path prefixes exempt from the self_links axis only --------------------
+
+def _repo_with_self_links_under(repo: Path, folder: str) -> None:
+    (repo / "T.md").write_text("# T\n")
+    (repo / folder).mkdir(parents=True)
+    (repo / folder / "x.md").write_text(f"# x\n\n[t]({_SELF_URL})\n")
+    _commit(repo, "base")
+
+
+def test_self_links_excludes_exempts_the_prefix_and_says_so(sandbox):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a/b")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["a/b"]})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "1 self web link(s) exempted by self_links_excludes" in r.stderr
+    assert "[self-link]" not in r.stderr
+
+
+def test_self_links_excludes_trailing_slash_is_optional(sandbox):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a/b")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["a/"]})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_self_links_excludes_does_not_exempt_a_link_outside_the_prefix(sandbox):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "other")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["a/b"]})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert re.search(r"\[self-link\] \S*other/x\.md", r.stderr)
+    assert "exempted" not in r.stderr
+
+
+def test_self_links_excludes_matches_whole_path_components(sandbox):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a/bc")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["a/b"]})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert re.search(r"\[self-link\] \S*a/bc/x\.md", r.stderr)
+
+
+def test_self_links_excludes_only_bites_the_self_links_axis(sandbox):
+    """A broken robust link under the exempt prefix is still caught by the core gate."""
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a/b")
+    (repo / "a/b/y.md").write_text("---\nuuid: 11111111-1111-4111-8111-111111111111\n---\n# y\n"
+                                   "[gone](../../T.md <!-- uuid: 22222222-2222-4222-8222-222222222222 -->)\n")
+    # whatever the core gate says about y.md, the exemption must not change it
+    base = run({**_SELF_CFG, "self_links": "off"})
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["a/b"]})
+
+    assert r.returncode == base.returncode, r.stdout + r.stderr
+
+
+def test_self_links_excludes_staged_added_lines(sandbox):
+    repo, run = sandbox
+    (repo / "T.md").write_text("# T\n")
+    (repo / "a").mkdir()
+    (repo / "a/x.md").write_text("# x\n")
+    (repo / "z.md").write_text("# z\n")
+    _commit(repo, "base")
+    (repo / "a/x.md").write_text(f"# x\n\n[n]({_SELF_URL})\n")
+    (repo / "z.md").write_text(f"# z\n\n[n]({_SELF_URL})\n")
+    _git(repo, "add", "a/x.md")
+    cfg = {**_SELF_CFG, "self_links": "added-lines", "scope": "staged", "self_links_excludes": ["a"]}
+
+    r = run(cfg)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "1 self web link(s) exempted by self_links_excludes" in r.stdout
+
+    _git(repo, "add", "z.md")
+    r = run(cfg)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert re.search(r"\[self-link\] \S*z\.md", r.stdout)
+
+
+@pytest.mark.parametrize("entry", ["/abs/a", "../a", "a/../b", "a/*"])
+def test_self_links_excludes_invalid_entries_are_ignored_with_a_warning(sandbox, entry):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": [entry]})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "self_links_excludes entry" in r.stderr and "ignoring it" in r.stderr

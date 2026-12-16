@@ -48,6 +48,7 @@ DANGLING_VALUES = ("off", "", "0", "false", "no", "warn", "added-lines", "added_
 COUNT_PATTERN = r"^[0-9]+(?!\n)$"
 SHA256_PATTERN = r"^[0-9a-f]{64}(?!\n)$"
 SLUG_PATTERN = r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?!\n)$"
+PATH_PATTERN = r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^*?\[\n]+(?!\n)$"
 NOTE_PREFIX = "_"
 
 # kind -> what the value must be. Each kind has its JSON Schema form (_kind_schema) and its run-time
@@ -62,6 +63,8 @@ NOTE_PREFIX = "_"
 #            reads `5.0` as "5.0" and drops it. JSON Schema cannot tell 5.0 from 5 (both are integers to
 #            it), so this is the one place where config_problems is stricter than the schema.
 #   globs    a list of non-empty strings
+#   paths    a list of non-empty repo-relative path prefixes: POSIX, no leading `/`, no `..` component, no
+#            glob characters (`*`, `?`, `[`)
 #   sha256   64 lower-case hex characters
 #   slug     OWNER/REPO, ASCII letters, digits, `.`, `_` and `-` (the recipes ignore anything else, with a warning)
 #   text     a string (documentation keys the recipes ignore)
@@ -88,6 +91,8 @@ KEYS: Dict[str, Tuple[str, str]] = {
                                "(needs forgejo_web)."),
     "own_repo": ("slug", "OWNER/REPO: how this repository is named on every forgejo_web server, for the "
                          "self_links axis when no git remote says so."),
+    "self_links_excludes": ("paths", "Repo-relative path prefixes whose files are exempt from the self_links "
+                                     "axis only (e.g. an imported copy of another repository)."),
     "excludes": ("globs", "Directory-name globs to skip."),
     "ignore_blocks": ("globs", "Generated blocks <!-- NAME-start --> ... <!-- NAME-end --> to skip."),
     "recipe_sha256": ("sha256", "sha256 of recipes/darnlink-gate at `ref`. The installed bash recipe hands off "
@@ -121,6 +126,8 @@ def _kind_schema(kind: str) -> Dict[str, Any]:
                           {"type": "string", "pattern": COUNT_PATTERN}]}
     if kind == "globs":
         return {"type": "array", "items": {"type": "string", "minLength": 1}}
+    if kind == "paths":
+        return {"type": "array", "items": {"type": "string", "pattern": PATH_PATTERN}}
     if kind == "sha256":
         return {"type": "string", "pattern": SHA256_PATTERN}
     if kind == "slug":
@@ -173,6 +180,12 @@ def _kind_problem(kind: str, value: Any) -> str:
             return "is not a list of strings"
         bad = [i for i, item in enumerate(value) if not isinstance(item, str) or not item]
         return f"items {bad} are not non-empty strings" if bad else ""
+    if kind == "paths":
+        if not isinstance(value, list):
+            return "is not a list of strings"
+        bad = [i for i, item in enumerate(value) if not isinstance(item, str) or not re.fullmatch(PATH_PATTERN, item)]
+        return (f"items {bad} are not repo-relative paths (no leading '/', no '..', no globs); "
+                "the recipes ignore them") if bad else ""
     if kind == "sha256":
         ok = isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
         return "" if ok else "is not 64 lower-case hex characters"
