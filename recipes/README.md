@@ -67,6 +67,15 @@ is that orchestration in one place; a consumer carries only a tiny config + a 3-
   `DARNLINK_GATE_SELF_LINKS`. There is no `self_links_max` budget: `added-lines` is the adoption rung.
   Both recipes support it.
 
+- `self_links_excludes` (default `[]`) → repo-relative path prefixes (`"assets/products/foo/repo"`) whose
+  files are exempt from the `self_links` axis **only**; every other check still runs on them. It is for an
+  imported copy of another repository inside a monorepo: its files link to this repo's files with absolute
+  URLs on purpose (exported as its own repo, a relative link would climb out of it). `excludes` would drop
+  the subtree from every axis and matches directory *names*, not paths. Plain paths, no globs, an optional
+  trailing `/`, matched on whole path components (`a/b` does not exempt `a/bc/x.md`). One note says how many
+  findings were exempted; an entry that is absolute, has `..` or glob characters is warned about and
+  ignored. Both recipes support it.
+
 - `web` (opt-in, **default off**, `mode=max` only) → adds a whole-repo `web-check --online` pass:
   cross-repo Markdown links to **other GitHub repos** must resolve to the destination file's `uuid`,
   read over the network and anchored with `<!-- web-uuid: X -->`.

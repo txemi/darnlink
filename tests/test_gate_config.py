@@ -139,6 +139,8 @@ CANONICAL = [
     {"$schema": "https://github.com/txemi/darnlink/schemas/v1/gate_config", "own_web": ["txemi"],
      "own_web_max": "3", "own_web_from_origin": "yes", "include_mermaid": "0", "ignore_blocks": ["autogrid"],
      "create_readme_excludes": ["mirrors"]},
+    {"forgejo_web": ["https://forge.example"], "self_links": "repo",
+     "self_links_excludes": ["assets/products/foo/repo", "docs/vendored/"]},
 ]
 
 
@@ -150,6 +152,11 @@ def test_canonical_configs_pass_both(data):
 
 # One wrong thing each: (config, a word the warning must contain).
 INVALID = [
+    ({"self_links_excludes": ["/abs/path"]}, "not repo-relative paths"),
+    ({"self_links_excludes": ["a/../b"]}, "not repo-relative paths"),
+    ({"self_links_excludes": ["a/*"]}, "not repo-relative paths"),
+    ({"self_links_excludes": [""]}, "not repo-relative paths"),
+    ({"self_links_excludes": "docs"}, "not a list of strings"),
     ({"exclude": ["old"]}, "unknown key 'exclude'"),
     ({"fail_closed": "disabled"}, "the recipes stop on it"),
     ({"web": "True"}, "lower case, 'true'"),
