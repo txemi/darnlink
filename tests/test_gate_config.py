@@ -57,14 +57,14 @@ def test_keys_are_what_the_bash_recipe_reads():
     """A key added to the recipe must be added to KEYS, or the schema calls it unknown; and the other way."""
     text = BASH_RECIPE.read_text(encoding="utf-8")
     # `[a-z0-9_]`: `recipe_sha256` has digits, and `[a-z_]+` read it as a key called `recipe_sha`.
-    read = set(re.findall(r"(?:\$\(|<\()read_cfg(?:_len)? ([a-z0-9_]+)", text))
+    read = set(re.findall(r"(?:\$\(|<\()read_cfg(?:_len|_str_list)? ([a-z0-9_]+)", text))
     # Since the hand-off the installed bash recipe reads `recipe_sha256` too (to pick and verify the
     # pinned recipe). `recipe_ps1_sha256` is the digest of the OTHER file, read by the .ps1 only.
     assert read == set(RECIPE_KEYS) - {"recipe_ps1_sha256"}
-    # Every call in code is one of those two forms; a third would hide its key from this test. Calls are
+    # Every call in code is one of those forms; another would hide its key from this test. Calls are
     # counted as `read_cfg <key> ` followed by an argument or `)`, so a mention in a comment does not count.
     code = "\n".join(ln for ln in text.splitlines() if not ln.lstrip().startswith("#"))
-    calls = re.findall(r"(\S*)read_cfg(?:_len)? [a-z0-9_]+(?: |\))", code)
+    calls = re.findall(r"(\S*)read_cfg(?:_len|_str_list)? [a-z0-9_]+(?: |\))", code)
     assert calls and all(c.endswith(("$(", "<(")) for c in calls), calls
 
 
@@ -140,7 +140,7 @@ CANONICAL = [
      "own_web_max": "3", "own_web_from_origin": "yes", "include_mermaid": "0", "ignore_blocks": ["autogrid"],
      "create_readme_excludes": ["mirrors"]},
     {"forgejo_web": ["https://forge.example"], "self_links": "repo",
-     "self_links_excludes": ["assets/products/foo/repo", "docs/vendored/"]},
+     "self_links_excludes": ["assets/products/foo/repo", "docs/vendored/", "./a/./b", "..."]},
 ]
 
 
@@ -157,6 +157,11 @@ INVALID = [
     ({"self_links_excludes": ["a/*"]}, "not repo-relative paths"),
     ({"self_links_excludes": [""]}, "not repo-relative paths"),
     ({"self_links_excludes": "docs"}, "not a list of strings"),
+    ({"self_links_excludes": ["docs", 1]}, "not a list of strings"),
+    ({"self_links_excludes": ["a\\b"]}, "not repo-relative paths"),
+    ({"self_links_excludes": ["./"]}, "not repo-relative paths"),
+    ({"self_links_excludes": ["."]}, "not repo-relative paths"),
+    ({"self_links_excludes": ["a\rb"]}, "not repo-relative paths"),
     ({"exclude": ["old"]}, "unknown key 'exclude'"),
     ({"fail_closed": "disabled"}, "the recipes stop on it"),
     ({"web": "True"}, "lower case, 'true'"),

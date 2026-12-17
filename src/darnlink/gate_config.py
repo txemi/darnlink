@@ -48,7 +48,9 @@ DANGLING_VALUES = ("off", "", "0", "false", "no", "warn", "added-lines", "added_
 COUNT_PATTERN = r"^[0-9]+(?!\n)$"
 SHA256_PATTERN = r"^[0-9a-f]{64}(?!\n)$"
 SLUG_PATTERN = r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(?!\n)$"
-PATH_PATTERN = r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^*?\[\n]+(?!\n)$"
+#: A repo-relative path for `self_links_excludes`: no leading `/`, no `..` component, not only `.` and `/`
+#: (empty once the recipes drop empty and `.` components), no glob character, no backslash, no line break or NUL.
+PATH_PATTERN = r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))(?!(?:\.?/)*\.?$)[^*?\[\\\r\n\x00]+(?!\n)$"
 NOTE_PREFIX = "_"
 
 # kind -> what the value must be. Each kind has its JSON Schema form (_kind_schema) and its run-time
@@ -181,10 +183,11 @@ def _kind_problem(kind: str, value: Any) -> str:
         bad = [i for i, item in enumerate(value) if not isinstance(item, str) or not item]
         return f"items {bad} are not non-empty strings" if bad else ""
     if kind == "paths":
-        if not isinstance(value, list):
-            return "is not a list of strings"
-        bad = [i for i, item in enumerate(value) if not isinstance(item, str) or not re.fullmatch(PATH_PATTERN, item)]
-        return (f"items {bad} are not repo-relative paths (no leading '/', no '..', no globs); "
+        if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+            hint = " (a lone string is not read as a one-item list)" if isinstance(value, str) else ""
+            return f"is not a list of strings; the recipes ignore it{hint}"
+        bad = [i for i, item in enumerate(value) if not re.fullmatch(PATH_PATTERN, item)]
+        return (f"items {bad} are not repo-relative paths (no leading '/', no '..', no globs, no backslash); "
                 "the recipes ignore them") if bad else ""
     if kind == "sha256":
         ok = isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)

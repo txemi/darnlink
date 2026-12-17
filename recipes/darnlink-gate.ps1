@@ -297,30 +297,106 @@ if ($selfLinks -cne 'off') {
     }
   }
 }
-# SELF_LINKS_EXCLUDES (feature 027): repo-relative path prefixes whose files are exempt from the self_links
-# axis ONLY. Plain paths, no globs, optional trailing `/`, matched on whole path components. Invalid entries
-# (empty, absolute, containing `..`, glob characters) are ignored with a warning. Same as the bash recipe.
-$selfLinksExcludes = @()
-if ($selfLinks -cne 'off') {
-  foreach ($e in @(CfgList 'self_links_excludes' | Where-Object { $_ })) {
-    $e = ([string]$e).Replace('\', '/')
-    if ($e.StartsWith('./')) { $e = $e.Substring(2) }
-    $e = $e.TrimEnd('/')
-    if ($e -ceq '' -or $e.StartsWith('/') -or $e -cmatch '(^|/)\.\.(/|$)' -or $e -cmatch '[*?\[]') {
-      Write-Warning "darnlink-gate: self_links_excludes entry '$e' is not a repo-relative path without '..' or globs - ignoring it."
-    } else { $selfLinksExcludes += $e }
+
+# realpath, as the bash recipe's `os.path.realpath`: darnlink reports RESOLVED absolute paths, so a
+# path that goes through a symlink or a junction has to be resolved here too, or the finding never
+# matches the staged set and the gate passes in silence. [IO.Path]::GetFullPath only normalises the
+# text. So each path is resolved folder by folder (Resolve-RealPathCore, below): when a component is a
+# link, its target takes its place and is resolved in turn. `.Target` is the raw link text on both
+# runtimes (a string on PowerShell 7, possibly a one-element string[] on 5.1, so `@(...)[0]` takes
+# either), relative to the link's folder when it is not rooted. A component that does not exist is kept
+# as written, as realpath leaves a missing tail; a loop (more than 40 links) stops resolving, as
+# realpath does without strict.
+# Path keys compare as the file system does: case-insensitively on Windows, exactly elsewhere. Not a
+# PowerShell hashtable, which ignores case everywhere.
+$script:pathComparer = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+  [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+$script:realPathCache = New-Object 'System.Collections.Generic.Dictionary[string,string]' $script:pathComparer
+# The separators of THIS platform, not a fixed `[\\/]`: on Linux a backslash is a file-name character.
+$script:pathSeps = [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
+# Any exception on the way (a path the provider rejects, an unreadable link) returns the old answer,
+# GetFullPath of the path: never worse than before the resolution existed. If GetFullPath itself
+# throws, the path as given.
+function Resolve-RealPath([string]$path) {
+  $script:realPathHops = 0
+  $script:realPathCut = $false
+  try { return (Resolve-RealPathCore $path) } catch {
+    try { return [System.IO.Path]::GetFullPath($path) } catch { return $path }
   }
 }
+function Resolve-RealPathCore([string]$path) {
+  # Folder by folder, from the leaf up, and every answer cached: a folder shared by many findings is
+  # resolved once, so each new path costs one Get-Item (its leaf) instead of one per component. Same
+  # answer as walking each component from the root, for any path with up to 40 links. A link restarts
+  # the resolution on its target, which counts one hop against the 40 of the outermost call. Once a
+  # link is left unresolved for lack of hops (a loop, or a chain of more than 40), nothing more is
+  # cached in that call: a cut-short answer would be served to a later call that has its own 40 hops.
+  $full = [IO.Path]::GetFullPath($path)
+  $root = [IO.Path]::GetPathRoot($full)
+  if ($full.Length -gt $root.Length) { $full = $full.TrimEnd($script:pathSeps) }
+  if ($full.Length -lt $root.Length) { $full = $root }
+  if ($script:realPathCache.ContainsKey($full)) { return $script:realPathCache[$full] }
+  $parent = [IO.Path]::GetDirectoryName($full)
+  if ([string]::IsNullOrEmpty($parent) -or $full.Length -le $root.Length) { return $root }
+  $next = [IO.Path]::Combine((Resolve-RealPathCore $parent), [IO.Path]::GetFileName($full))
+  $item = Get-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
+  $result = $next
+  if ($null -ne $item) {
+    $target = if ($item.LinkType -cin @('SymbolicLink', 'Junction')) { @($item.Target)[0] } else { $null }
+    if ($target -and $script:realPathHops -ge 40) { $script:realPathCut = $true }
+    elseif ($target) {
+      $script:realPathHops++
+      # Combine returns a rooted target unchanged, and joins a relative one to the link's folder.
+      $result = Resolve-RealPathCore ([IO.Path]::GetFullPath([IO.Path]::Combine([IO.Path]::GetDirectoryName($next), $target)))
+    }
+  }
+  if (-not $script:realPathCut) { $script:realPathCache[$full] = $result }
+  return $result
+}
+
+# SELF_LINKS_EXCLUDES (feature 027): repo-relative path prefixes whose files are exempt from the self_links
+# axis ONLY. Plain POSIX paths, no globs, matched on whole path components. Same rules as the bash recipe:
+#   - the key must be a list of strings; anything else (a lone string, a number, a list with a non-string
+#     item) is warned about and ignored as a whole -- a lone "docs" is NOT read as ["docs"];
+#   - each entry is normalised by dropping empty and `.` components (`./a/b`, `a/./b`, `a//b` and `a/b/`
+#     all mean `a/b`);
+#   - an entry that is absolute (leading `/`), has a backslash, a `..` component, a glob character
+#     (`*`, `?`, `[`) or a line break, or that is empty once normalised, is warned about -- as written,
+#     not normalised -- and ignored.
+$selfLinksExcludes = @()
+if ($selfLinks -cne 'off' -and (CfgHas 'self_links_excludes')) {
+  $sleRaw = $cfg.PSObject.Properties['self_links_excludes'].Value
+  if ($null -eq $sleRaw) {
+    # null reads as absent, as read_cfg does for every key
+  } elseif ($sleRaw -isnot [System.Collections.IList] -or @(@($sleRaw) | Where-Object { $_ -isnot [string] }).Count -gt 0) {
+    Write-Warning "darnlink-gate: self_links_excludes is not a list of strings - ignoring it."
+  } else {
+    foreach ($raw in @($sleRaw)) {
+      $parts = @($raw.Split('/') | Where-Object { $_ -cne '' -and $_ -cne '.' })
+      $e = $parts -join '/'
+      if ($e -ceq '' -or $raw.StartsWith('/') -or $raw.Contains('\') -or ($parts -ccontains '..') -or
+          $raw -cmatch '[*?\[]' -or $raw -cmatch "[`r`n`0]") {
+        Write-Warning "darnlink-gate: self_links_excludes entry '$raw' is not a repo-relative path without '..' or globs - ignoring it."
+      } else { $selfLinksExcludes += $e }
+    }
+  }
+}
+# The finding's file and the repo root go through the SAME resolver (Resolve-RealPath, the bash recipe's
+# os.path.realpath), so a root reached through a symlink or a junction still contains its findings, which
+# darnlink reports resolved. Limitation: 8.3 short names (C:\PROGRA~1) are not expanded; git rev-parse
+# gives the long form, so this only bites a DARNLINK_GATE_ROOT written with a short name.
+$script:selfBase = $null
 function Test-SelfExempt($f) {
   if ($selfLinksExcludes.Count -eq 0) { return $false }
   $cmp = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+  $sep = [string][IO.Path]::DirectorySeparatorChar
+  if ($null -eq $script:selfBase) { $script:selfBase = (Resolve-RealPath $root).Replace($sep, '/').TrimEnd('/') + '/' }
   # `check --json` reports absolute paths; Join-Path would glue them onto $root (C:\r\C:\r\x.md).
   $file = [string]$f.file
   if (-not [IO.Path]::IsPathRooted($file)) { $file = Join-Path $root $file }
-  $full = [IO.Path]::GetFullPath($file).Replace('\', '/')
-  $base = ([IO.Path]::GetFullPath($root)).Replace('\', '/').TrimEnd('/') + '/'
-  if (-not $full.StartsWith($base, $cmp)) { return $false }
-  $rel = $full.Substring($base.Length)
+  $full = (Resolve-RealPath $file).Replace($sep, '/')
+  if (-not $full.StartsWith($script:selfBase, $cmp)) { return $false }
+  $rel = $full.Substring($script:selfBase.Length)
   foreach ($p in $selfLinksExcludes) {
     if ($rel.Equals($p, $cmp) -or $rel.StartsWith($p + '/', $cmp)) { return $true }
   }
@@ -869,62 +945,6 @@ if (-not $staged) { Write-Output "darnlink-gate (staged): no staged .md - nothin
 $json = (& uvx --from $ref darnlink check . --json @dlArgs @slArgs 2>$null | Out-String)
 $rc = $LASTEXITCODE
 if ($rc -gt 3 -or -not ([string]$json).Trim()) { Invoke-Bail "(staged) darnlink unreachable (rc=$rc)" }
-
-# realpath, as the bash recipe's `os.path.realpath`: darnlink reports RESOLVED absolute paths, so a
-# path that goes through a symlink or a junction has to be resolved here too, or the finding never
-# matches the staged set and the gate passes in silence. [IO.Path]::GetFullPath only normalises the
-# text. So each path is resolved folder by folder (Resolve-RealPathCore, below): when a component is a
-# link, its target takes its place and is resolved in turn. `.Target` is the raw link text on both
-# runtimes (a string on PowerShell 7, possibly a one-element string[] on 5.1, so `@(...)[0]` takes
-# either), relative to the link's folder when it is not rooted. A component that does not exist is kept
-# as written, as realpath leaves a missing tail; a loop (more than 40 links) stops resolving, as
-# realpath does without strict.
-# Path keys compare as the file system does: case-insensitively on Windows, exactly elsewhere. Not a
-# PowerShell hashtable, which ignores case everywhere.
-$script:pathComparer = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
-  [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
-$script:realPathCache = New-Object 'System.Collections.Generic.Dictionary[string,string]' $script:pathComparer
-# The separators of THIS platform, not a fixed `[\\/]`: on Linux a backslash is a file-name character.
-$script:pathSeps = [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)
-# Any exception on the way (a path the provider rejects, an unreadable link) returns the old answer,
-# GetFullPath of the path: never worse than before the resolution existed. If GetFullPath itself
-# throws, the path as given.
-function Resolve-RealPath([string]$path) {
-  $script:realPathHops = 0
-  $script:realPathCut = $false
-  try { return (Resolve-RealPathCore $path) } catch {
-    try { return [System.IO.Path]::GetFullPath($path) } catch { return $path }
-  }
-}
-function Resolve-RealPathCore([string]$path) {
-  # Folder by folder, from the leaf up, and every answer cached: a folder shared by many findings is
-  # resolved once, so each new path costs one Get-Item (its leaf) instead of one per component. Same
-  # answer as walking each component from the root, for any path with up to 40 links. A link restarts
-  # the resolution on its target, which counts one hop against the 40 of the outermost call. Once a
-  # link is left unresolved for lack of hops (a loop, or a chain of more than 40), nothing more is
-  # cached in that call: a cut-short answer would be served to a later call that has its own 40 hops.
-  $full = [IO.Path]::GetFullPath($path)
-  $root = [IO.Path]::GetPathRoot($full)
-  if ($full.Length -gt $root.Length) { $full = $full.TrimEnd($script:pathSeps) }
-  if ($full.Length -lt $root.Length) { $full = $root }
-  if ($script:realPathCache.ContainsKey($full)) { return $script:realPathCache[$full] }
-  $parent = [IO.Path]::GetDirectoryName($full)
-  if ([string]::IsNullOrEmpty($parent) -or $full.Length -le $root.Length) { return $root }
-  $next = [IO.Path]::Combine((Resolve-RealPathCore $parent), [IO.Path]::GetFileName($full))
-  $item = Get-Item -LiteralPath $next -Force -ErrorAction SilentlyContinue
-  $result = $next
-  if ($null -ne $item) {
-    $target = if ($item.LinkType -cin @('SymbolicLink', 'Junction')) { @($item.Target)[0] } else { $null }
-    if ($target -and $script:realPathHops -ge 40) { $script:realPathCut = $true }
-    elseif ($target) {
-      $script:realPathHops++
-      # Combine returns a rooted target unchanged, and joins a relative one to the link's folder.
-      $result = Resolve-RealPathCore ([IO.Path]::GetFullPath([IO.Path]::Combine([IO.Path]::GetDirectoryName($next), $target)))
-    }
-  }
-  if (-not $script:realPathCut) { $script:realPathCache[$full] = $result }
-  return $result
-}
 
 $data = $json | ConvertFrom-Json
 $stagedSet = New-Object 'System.Collections.Generic.HashSet[string]' $script:pathComparer

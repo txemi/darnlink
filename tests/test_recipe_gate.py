@@ -1460,17 +1460,28 @@ def test_self_links_excludes_matches_whole_path_components(sandbox):
     assert re.search(r"\[self-link\] \S*a/bc/x\.md", r.stderr)
 
 
+def _other_axes(r: subprocess.CompletedProcess) -> list:
+    """The output lines of every axis but self_links (whose own lines and note are what differ)."""
+    return [ln for ln in (r.stdout + r.stderr).splitlines() if "self" not in ln.lower()]
+
+
 def test_self_links_excludes_only_bites_the_self_links_axis(sandbox):
-    """A broken robust link under the exempt prefix is still caught by the core gate."""
+    """A broken robust link and a dangling link under the exempt prefix are still reported, word for
+    word: the exemption changes neither the verdict nor the findings of any other axis."""
     repo, run = sandbox
     _repo_with_self_links_under(repo, "a/b")
     (repo / "a/b/y.md").write_text("---\nuuid: 11111111-1111-4111-8111-111111111111\n---\n# y\n"
-                                   "[gone](../../T.md <!-- uuid: 22222222-2222-4222-8222-222222222222 -->)\n")
-    # whatever the core gate says about y.md, the exemption must not change it
-    base = run({**_SELF_CFG, "self_links": "off"})
-    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["a/b"]})
+                                   "[gone](../../T.md <!-- uuid: 22222222-2222-4222-8222-222222222222 -->)\n"
+                                   "[dead](never_existed.md)\n")
+    cfg = {**_SELF_CFG, "dangling": "warn"}
+    base = run({**cfg, "self_links": "off"})
+    r = run({**cfg, "self_links": "warn", "self_links_excludes": ["a/b"]})
 
     assert r.returncode == base.returncode, r.stdout + r.stderr
+    assert "1 self web link(s) exempted by self_links_excludes" in r.stderr
+    assert re.search(r"a/b/y\.md", base.stdout + base.stderr), base.stdout + base.stderr  # findings exist
+    assert "never_existed.md" in base.stdout + base.stderr
+    assert _other_axes(r) == _other_axes(base)
 
 
 def test_self_links_excludes_staged_added_lines(sandbox):
@@ -1495,7 +1506,7 @@ def test_self_links_excludes_staged_added_lines(sandbox):
     assert re.search(r"\[self-link\] \S*z\.md", r.stdout)
 
 
-@pytest.mark.parametrize("entry", ["/abs/a", "../a", "a/../b", "a/*"])
+@pytest.mark.parametrize("entry", ["/abs/a", "../a", "a/../b", "a/*", "a\\b", "", ".", "./", "a\nb"])
 def test_self_links_excludes_invalid_entries_are_ignored_with_a_warning(sandbox, entry):
     repo, run = sandbox
     _repo_with_self_links_under(repo, "a")
@@ -1504,3 +1515,68 @@ def test_self_links_excludes_invalid_entries_are_ignored_with_a_warning(sandbox,
 
     assert r.returncode == 1, r.stdout + r.stderr
     assert "self_links_excludes entry" in r.stderr and "ignoring it" in r.stderr
+
+
+def test_self_links_excludes_warning_quotes_the_entry_as_written(sandbox):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["./a/../b/"]})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "self_links_excludes entry './a/../b/'" in r.stderr
+
+
+@pytest.mark.parametrize("entry", ["./a/b", "a/./b", "a//b", "a/b/", "./a/b/"])
+def test_self_links_excludes_normalises_dot_and_empty_components(sandbox, entry):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a/b")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": [entry]})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "1 self web link(s) exempted by self_links_excludes" in r.stderr
+    assert "ignoring it" not in r.stderr
+
+
+@pytest.mark.parametrize("value", ["a", 3, ["a", 3], {"a": 1}])
+def test_self_links_excludes_that_is_not_a_list_of_strings_is_ignored_with_a_warning(sandbox, value):
+    """A lone string is NOT flattened into a one-element list: the whole key is ignored, out loud."""
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": value})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "self_links_excludes is not a list of strings" in r.stderr
+    assert "exempted" not in r.stderr
+
+
+def test_self_links_excludes_null_reads_as_absent(sandbox):
+    repo, run = sandbox
+    _repo_with_self_links_under(repo, "a")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_excludes": None})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "darnlink-gate: self_links_excludes" not in r.stderr   # (`gate-config` may still mention it)
+
+
+def test_self_links_excludes_with_the_root_reached_through_a_symlink(sandbox, tmp_path):
+    """The prefix test resolves the root and the finding the same way: gating a folder reached through
+    a symlink (DARNLINK_GATE_ROOT) still exempts the files under the prefix."""
+    repo, run = sandbox
+    (repo / "T.md").write_text("# T\n")
+    real = repo / "real"
+    (real / "a").mkdir(parents=True)
+    (real / "T.md").write_text("# T\n")
+    (real / "a" / "x.md").write_text(f"# x\n\n[t]({_SELF_URL})\n")
+    (real / "darnlink-gate.json").write_text(json.dumps(
+        {**_SELF_CFG, "self_links": "repo", "self_links_excludes": ["a"]}))
+    (repo / "lnk").symlink_to(real, target_is_directory=True)
+    _commit(repo, "base")
+
+    r = run({}, extra_env={"DARNLINK_GATE_ROOT": "lnk"})
+
+    assert "1 self web link(s) exempted by self_links_excludes" in r.stderr, r.stdout + r.stderr
+    assert "[self-link]" not in r.stderr

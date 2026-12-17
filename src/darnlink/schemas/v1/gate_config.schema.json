@@ -290,7 +290,7 @@
     "self_links_excludes": {
       "description": "Repo-relative path prefixes whose files are exempt from the self_links axis only (e.g. an imported copy of another repository).",
       "items": {
-        "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))[^*?\\[\\n]+(?!\\n)$",
+        "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.(?:/|$))(?!(?:\\.?/)*\\.?$)[^*?\\[\\\\\\r\\n\\x00]+(?!\\n)$",
         "type": "string"
       },
       "type": "array"
