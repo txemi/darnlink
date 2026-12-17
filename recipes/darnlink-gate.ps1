@@ -314,7 +314,10 @@ if ($selfLinks -cne 'off') {
 function Test-SelfExempt($f) {
   if ($selfLinksExcludes.Count -eq 0) { return $false }
   $cmp = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
-  $full = [IO.Path]::GetFullPath((Join-Path $root ([string]$f.file))).Replace('\', '/')
+  # `check --json` reports absolute paths; Join-Path would glue them onto $root (C:\r\C:\r\x.md).
+  $file = [string]$f.file
+  if (-not [IO.Path]::IsPathRooted($file)) { $file = Join-Path $root $file }
+  $full = [IO.Path]::GetFullPath($file).Replace('\', '/')
   $base = ([IO.Path]::GetFullPath($root)).Replace('\', '/').TrimEnd('/') + '/'
   if (-not $full.StartsWith($base, $cmp)) { return $false }
   $rel = $full.Substring($base.Length)
