@@ -55,8 +55,8 @@ from typing import Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import unquote
 
 from .frontmatter_index import DEFAULT_EXCLUDES, build_index, dir_excluded
-from .paths import (is_web_href, pointer_fragment, relative_link, resolve_yaml_link, resolved, split_fragment,
-                    yaml_link_path)
+from .paths import (is_web_href, pointer_fragment, relative_link, resolve_yaml_link, resolved, same_file,
+                    split_fragment, yaml_link_path)
 
 REF_DEF_NAME = "DarnlinkRef"
 ANCHOR_DEF_NAME = "DarnlinkAnchor"
@@ -471,7 +471,7 @@ def _shown(path: Path, root: Path) -> str:
 
 
 def _same(a: Path, b: Path) -> bool:
-    return resolved(a) == resolved(b)
+    return same_file(resolved(a), resolved(b))
 
 
 def _probe(link: str, yaml_file: Path) -> Optional[Tuple[Path, bool]]:

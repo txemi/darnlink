@@ -90,6 +90,22 @@ def resolved(path: Path) -> Path:
     return hit
 
 
+def inode_key(st: os.stat_result) -> Optional[Tuple[int, int]]:
+    """Device/inode identity for hardlink deduplication, or None when the filesystem reports no inode."""
+    return (st.st_dev, st.st_ino) if st.st_ino != 0 else None
+
+
+def same_file(a: Path, b: Path) -> bool:
+    """True if `a` and `b` denote the same path, or hardlinks to the same underlying file."""
+    if a == b:
+        return True
+    try:
+        ka, kb = inode_key(a.stat()), inode_key(b.stat())
+    except (OSError, ValueError):
+        return False
+    return ka is not None and ka == kb
+
+
 def split_fragment(href: str) -> Tuple[str, str]:
     """Split `path#frag` into (`path`, `frag`); frag is '' if none."""
     if "#" in href:

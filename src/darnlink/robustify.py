@@ -26,8 +26,8 @@ from .frontmatter_index import DEFAULT_EXCLUDES, dir_excluded, iter_markdown_fil
 from .links import (DetachedAnchor, PlainLink, code_spans, emit_robust_link, file_ignores_links,
                     file_is_ignored, find_detached_anchors, find_plain_links, ignored_spans,
                     line_bounds, pandoc_attrs_at)
-from .paths import (DIR_ANCHOR, destination_path, is_absolute_local_path, is_local_relative, names_md,
-                    resolve_href, resolved, split_fragment)
+from .paths import (DIR_ANCHOR, destination_path, inode_key, is_absolute_local_path, is_local_relative,
+                    names_md, resolve_href, resolved, split_fragment)
 from .report import Finding, Kind
 from .scope import in_scope
 
@@ -359,6 +359,40 @@ def plan_robustify(
         spans[f] = ignored_spans(c, block_markers) + code_spans(c)
 
     ignored_targets = {resolved(p) for p in result.ignored}  # opted-out files: never become targets
+    inode_to_file: Optional[Dict[Tuple[int, int], Path]] = None
+    alias_cache: Dict[Path, Path] = {}
+
+    def _canonical_target(target: Path) -> Path:
+        """Map a resolved target path to its scanned path, collapsing hardlink aliases."""
+        nonlocal inode_to_file
+        tr = resolved(target)
+        if tr in contents or tr in ignored_targets:
+            return tr
+        cached = alias_cache.get(tr)
+        if cached is not None:
+            return cached
+        # Built lazily only when a link names an existing file absent from `contents` (such as a
+        # hardlink alias skipped by `iter_markdown_files`, or an out-of-scope file).
+        try:
+            key = inode_key(tr.stat())
+        except (OSError, ValueError):
+            alias_cache[tr] = tr
+            return tr
+        if key is None:
+            alias_cache[tr] = tr
+            return tr
+        if inode_to_file is None:
+            inode_to_file = {}
+            for scanned in (*files, *result.ignored):
+                try:
+                    k = inode_key(scanned.stat())
+                except OSError:
+                    continue
+                if k is not None:
+                    inode_to_file.setdefault(k, resolved(scanned))
+        hit = inode_to_file.get(key, tr)
+        alias_cache[tr] = hit
+        return hit
 
     # --- Phase A: decide the uuid for every target of a plain link ---
     target_uuid: Dict[Path, str] = {}   # target -> uuid to annotate with
@@ -404,7 +438,7 @@ def plan_robustify(
                 target_uuid[readme] = u
 
     def decide(target: Path) -> None:
-        target = resolved(target)
+        target = _canonical_target(target)
         if (target in target_uuid or target in skip_no_fm or target in skip_denied
                 or target in invalid_fm or target in skip_out_of_scope or target in skip_target_write):
             return
@@ -449,7 +483,7 @@ def plan_robustify(
             t = _anchor_target(link.href, f, planned_readmes)
             # Skip self-links (a file linking to itself, e.g. autogrid `path` rows): robustifying
             # them is meaningless and would touch machine-generated blocks.
-            if t is not None and resolved(t) != resolved(f):
+            if t is not None and _canonical_target(t) != resolved(f):
                 decide(t)
 
     # --- Phase A′ (only when narrowed): count what a full run would have anchored elsewhere ---
@@ -473,10 +507,10 @@ def plan_robustify(
                 continue
             for link in find_plain_links(contents.get(f, ""), spans.get(f, [])):
                 t = _anchor_target(link.href, f, planned_readmes)
-                if t is None or resolved(t) == resolved(f):
+                if t is None:
                     continue
-                tr = resolved(t)
-                if tr in ignored_targets or tr not in contents:
+                tr = _canonical_target(t)
+                if tr == resolved(f) or tr in ignored_targets or tr not in contents:
                     continue
                 if _target_has_uuid(tr):
                     result.suppressed += 1
@@ -502,7 +536,8 @@ def plan_robustify(
         anchorable: List[Tuple[PlainLink, str]] = []  # (plain link, the uuid that will anchor it)
         for link in links:
             t = _anchor_target(link.href, f, planned_readmes)
-            if t is None or resolved(t) == resolved(f):
+            tr = _canonical_target(t) if t is not None else None
+            if tr is None or tr == resolved(f):
                 # 015: this `None` used to be the end of the road for a link to a path that is
                 # simply not there — no category, not even a tolerated one. Name it before dropping
                 # it. A self-link (t is not None) is not a candidate.
@@ -532,7 +567,6 @@ def plan_robustify(
                             "resolves only on the machine that wrote it; never checked or anchorable",
                             line=lineno))
                 continue  # skip non-md/external and self-links
-            tr = resolved(t)
             if tr in ignored_targets or tr in invalid_fm:
                 continue  # opted-out or invalid-YAML target: leave the link plain (invalid reported below)
             if tr in skip_denied:
