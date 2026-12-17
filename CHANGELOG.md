@@ -6,6 +6,15 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- **Gate recipes: `self_links_excludes` follow-ups (feature 027).** A value that is not a list of strings (a lone
+  `"docs"`) is now warned about and ignored instead of being read as a one-item list. Both recipes normalise
+  entries the same way (`./a/b`, `a/./b`, `a//b` and `a/b/` mean `a/b`) and reject a backslash; the warning quotes
+  the entry as written. The PowerShell recipe resolves the repository root through symlinks and junctions the
+  same way as the findings, so the prefix test no longer misses there. The `gate_config` schema rejects
+  backslashes and `.`-only entries too.
+
 ## [0.44.0] — 2026-12-17
 
 ### Added

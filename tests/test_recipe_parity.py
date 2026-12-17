@@ -393,6 +393,21 @@ CASES = [
     Case("self_links_excludes-invalid", self_link,
          {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
           "self_links_excludes": ["../A.md"]}, 1, [CHECK, SELF_JSON], "self_links_excludes entry"),
+    # Follow-up of 027: entries are normalised the same way (`.` and empty components dropped), a
+    # backslash is invalid in both, the warning quotes the entry as written, and a lone string is not
+    # flattened into a list.
+    Case("self_links_excludes-normalised", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_excludes": ["./A.md/"]}, 0, [CHECK, SELF_JSON], "exempted by self_links_excludes"),
+    Case("self_links_excludes-backslash", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_excludes": ["sub\\A.md"]}, 1, [CHECK, SELF_JSON], "entry 'sub\\A.md'"),
+    Case("self_links_excludes-quoted-as-written", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_excludes": ["./x/../A.md/"]}, 1, [CHECK, SELF_JSON], "entry './x/../A.md/'"),
+    Case("self_links_excludes-string", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_excludes": "A.md"}, 1, [CHECK, SELF_JSON], "self_links_excludes is not a list of strings"),
     Case("self_links-env", self_link, {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r"}, 1, [CHECK, SELF_JSON],
          env={"DARNLINK_GATE_SELF_LINKS": "repo"}),
     Case("staged-self_links-added-lines-new", self_link_staged,

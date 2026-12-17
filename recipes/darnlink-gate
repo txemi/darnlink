@@ -134,8 +134,9 @@
 #   self_links_excludes (default []): repo-relative path PREFIXES whose files are exempt from the self_links
 #     axis ONLY (every other check still runs on them). For an imported copy of another repository, whose
 #     files link to this repo's files with absolute URLs on purpose. Plain paths, no globs, optional
-#     trailing `/`, matched on whole path components (`a/b` does not cover `a/bc`). A note says how many
-#     findings were exempted. Invalid entries (absolute, `..`, glob characters) are ignored with a warning.
+#     trailing `/` (and `.` components), matched on whole path components (`a/b` does not cover `a/bc`).
+#     A note says how many findings were exempted. Invalid entries (absolute, backslash, `..`, glob
+#     characters) are ignored with a warning; a value that is not a list of strings is ignored as a whole.
 # ⚠️ In CI prefer the ENV VAR over the json key: reading the json needs python3, so if python3 is
 #    missing the key is silently lost — and "python3 missing" is one of the very cases fail-closed
 #    exists to catch. `DARNLINK_GATE_FAIL_CLOSED=1` is read by the shell and always applies.
@@ -289,6 +290,27 @@ except Exception:
     d = {}
 v = d.get(sys.argv[2])
 print(len(v) if isinstance(v, list) else 0)
+PY
+}
+
+# A LIST-OF-STRINGS key, NUL-separated and TYPED, for the keys where a wrong type must be named rather
+# than flattened (read_cfg turns a lone "docs" into the one-element list "docs"). First record: `absent`
+# (missing or null), `other` (not a list, or a list with a non-string item) or `list`; then, for `list`,
+# one record per item (a NUL inside an item becomes a line break, which the caller rejects).
+read_cfg_str_list() { "${PY:-python3}" - "$cfg" "$1" <<'PY' 2>/dev/null || printf 'absent\0'
+import json, sys
+sys.stdout.reconfigure(newline="\n")   # same reason as read_cfg
+try:
+    d = json.load(open(sys.argv[1], encoding="utf-8-sig"))   # -sig: same reason as read_cfg above
+except Exception:
+    d = {}
+v = d.get(sys.argv[2]) if isinstance(d, dict) else None
+if v is None:
+    sys.stdout.write("absent\0")
+elif not isinstance(v, list) or not all(isinstance(i, str) for i in v):
+    sys.stdout.write("other\0")
+else:
+    sys.stdout.write("list\0" + "".join(i.replace("\0", "\n") + "\0" for i in v))
 PY
 }
 
@@ -474,21 +496,42 @@ if [ "$SELF_LINKS" != off ]; then
 fi
 # SELF_LINKS_EXCLUDES (feature 027): repo-relative PATH PREFIXES whose files are exempt from the self_links
 # axis ONLY (every other check still runs on them). For an imported copy of another repository, whose
-# files link to this repo's files with absolute URLs on purpose. Plain paths, no globs; a trailing `/`
-# is optional; matched on whole path components (`a/b` does not cover `a/bc`). Invalid entries (empty,
-# absolute, containing `..`, with glob characters) are ignored with a warning.
+# files link to this repo's files with absolute URLs on purpose. Plain POSIX paths, no globs, matched on
+# whole path components (`a/b` does not cover `a/bc`). Same rules as the .ps1 recipe:
+#   - the key must be a list of strings; anything else (a lone string, a number, a list with a non-string
+#     item) is warned about and ignored as a whole -- a lone "docs" is NOT read as ["docs"];
+#   - each entry is normalised by dropping empty and `.` components (`./a/b`, `a/./b`, `a//b` and `a/b/`
+#     all mean `a/b`);
+#   - an entry that is absolute (leading `/`), has a backslash, a `..` component, a glob character
+#     (`*`, `?`, `[`) or a line break, or that is empty once normalised, is warned about -- as written,
+#     not normalised -- and ignored.
 SELF_LINKS_EXCLUDES=""
 if [ "$SELF_LINKS" != off ]; then
-  mapfile -t _sle < <(read_cfg self_links_excludes "")
-  for e in "${_sle[@]}"; do
-    [ -n "$e" ] || continue
-    e="${e#./}"; e="${e%/}"
-    if [ -z "$e" ] || [[ "$e" == /* ]] || [[ "$e" =~ (^|/)\.\.(/|$) ]] || [[ "$e" == *[\*\?\[]* ]]; then
-      echo "darnlink-gate: self_links_excludes entry '$e' is not a repo-relative path without '..' or globs — ignoring it." >&2
-      continue
-    fi
-    SELF_LINKS_EXCLUDES+="$e"$'\n'
-  done
+  _sle=()   # `read -d ''`, not `mapfile -d ''` (bash 4.4+), as for the staged list below
+  while IFS= read -r -d '' _x; do _sle+=("$_x"); done < <(read_cfg_str_list self_links_excludes)
+  case "${_sle[0]:-absent}" in
+    other) echo "darnlink-gate: self_links_excludes is not a list of strings — ignoring it." >&2 ;;
+    list)
+      for raw in "${_sle[@]:1}"; do
+        e=""; bad=""
+        if [[ "$raw" == /* || "$raw" == *\\* || "$raw" == *[\*\?\[]* || "$raw" == *$'\n'* || "$raw" == *$'\r'* ]]; then
+          bad=1
+        fi
+        IFS=/ read -r -a _parts <<<"$raw"
+        for c in ${_parts[@]+"${_parts[@]}"}; do   # +: an empty array under set -u (bash < 4.4)
+          case "$c" in
+            ''|.) ;;
+            ..) bad=1 ;;
+            *) e="${e:+$e/}$c" ;;
+          esac
+        done
+        if [ -n "$bad" ] || [ -z "$e" ]; then
+          echo "darnlink-gate: self_links_excludes entry '$raw' is not a repo-relative path without '..' or globs — ignoring it." >&2
+          continue
+        fi
+        SELF_LINKS_EXCLUDES+="$e"$'\n'
+      done ;;
+  esac
 fi
 export SELF_LINKS_EXCLUDES
 mapfile -t EXCLUDES < <(read_cfg excludes "")
