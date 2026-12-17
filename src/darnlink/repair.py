@@ -27,7 +27,7 @@ from .links import (code_spans, destination_token, emit_robust_link, file_ignore
                     find_robust_links, ignored_spans, paren_title_as_path, spell_destination,
                     splice_destination)
 from .paths import (DIR_ANCHOR, destination_path, is_web_href, names_md, pointer_fragment, relative_link,
-                    resolve_href, resolved, split_fragment)
+                    resolve_href, resolved, same_file, split_fragment)
 from .frontmatter_edit import read_text_keep_newlines, write_text_keep_newlines
 from .report import Finding, Kind
 from .scope import in_scope
@@ -165,8 +165,9 @@ def plan_repairs(
                 if long_path and "#" not in long_path:
                     long_target = resolve_href(long_path, f)
                     long_name = PurePosixPath(destination_path(long_path)).name
-                    if long_target == resolved(intended) or long_name == intended.name:
-                        if long_target.exists() and long_target != resolved(intended):
+                    is_intended = same_file(long_target, resolved(intended))
+                    if is_intended or long_name == intended.name:
+                        if long_target.exists() and not is_intended:
                             kind_word = "file" if long_target.is_file() else "directory"
                             local.append(
                                 Finding(
@@ -178,7 +179,7 @@ def plan_repairs(
                             )
                             continue
                         dest_end = wider
-            if current == resolved(intended):
+            if same_file(current, resolved(intended)):
                 if not element or frag == element or unquote(frag) == element:  # `%20` in a link is a space
                     continue  # already correct (cosmetic ./ or trailing-slash differences are fine)
                 # The path is kept exactly as spelled (`<…>`, `\(`, `%28`); only the fragment changes.

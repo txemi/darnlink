@@ -13,6 +13,8 @@ from typing import Dict, Iterator, List, Tuple
 
 import frontmatter
 
+from .paths import inode_key
+
 DEFAULT_EXCLUDES = {".git", "node_modules", ".venv", "__pycache__", "_build", ".tox", "dist", "build"}
 
 
@@ -52,15 +54,21 @@ def iter_markdown_files(
 ) -> Iterator[Path]:
     """Yield all `.md` files under `root`, skipping excluded directory names.
 
-    Each underlying file is yielded ONCE, under its canonical path. A symlink whose target is
-    already indexed is skipped: it is another NAME for the same file, not another file.
+    Each underlying file is yielded ONCE, under its canonical path. A symlink or hardlink whose
+    target inode is already indexed is skipped: it is another NAME for the same file, not another
+    file.
 
     Why this matters. Sharing one instruction file across agents is standard practice —
     `AGENTS.md`, `.github/copilot-instructions.md` and `CLAUDE.md` as links to a single source, so
     no copy can drift. Without this dedup, that layout makes the same `uuid` appear at three paths
-    and the integrity check fails with "uuid in multiple files": a FALSE positive, since a symlink
+    and the integrity check fails with "uuid in multiple files": a FALSE positive, since a link
     creates no new entity, only a new name. Measured 2026-08-16 on a real repo — the gate went red
     and blocked every push until the links were reverted.
+
+    Symlinks are collapsed via `Path.resolve(strict=True)`; hardlinks resolve to distinct paths
+    pointing at the same inode, so `(st_dev, st_ino)` (when `st_ino != 0`) deduplicates them on
+    top of the resolved-path set, and sorting `dirnames` and `filenames` keeps the chosen path
+    deterministic across filesystems and runs.
 
     Two more things it fixes, both consequences of treating a link as its own file: relative links
     in the body were resolved from the LINK's directory (a body link `inventory/notes/` read from
@@ -80,9 +88,10 @@ def iter_markdown_files(
     """
     root = root.resolve()
     seen: set[Path] = set()
+    seen_inodes: set[Tuple[int, int]] = set()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if not dir_excluded(d, excludes)]
-        for fn in filenames:
+        dirnames[:] = sorted(d for d in dirnames if not dir_excluded(d, excludes))
+        for fn in sorted(filenames):
             if not fn.lower().endswith(".md"):
                 continue
             path = Path(dirpath) / fn
@@ -99,7 +108,16 @@ def iter_markdown_files(
                 if out_of_root is not None:
                     out_of_root.append(path)
                 continue
+            try:
+                inode = inode_key(real.stat())
+            except OSError:
+                # File vanished or became unreadable between resolve() and stat().
+                continue
+            if inode is not None and inode in seen_inodes:
+                continue
             seen.add(real)
+            if inode is not None:
+                seen_inodes.add(inode)
             # The CANONICAL path is yielded, never the link's own path, and the difference is not
             # cosmetic: relative links in the body are resolved against the directory of the file
             # they were read from. Reporting `.github/copilot-instructions.md` would resolve a body

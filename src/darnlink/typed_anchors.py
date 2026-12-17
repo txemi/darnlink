@@ -27,12 +27,14 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Hashable, Iterator, List, Optional, Tuple
 
 from .frontmatter_index import DEFAULT_EXCLUDES, FrontmatterIndex, dir_excluded
 from .links import _IGNORE_FILE_RE
+from .paths import inode_key
 from .yaml_refs import (CANONICAL_UUID, INVALID_ANCHOR, NO_SCHEMA, UNREADABLE, UNREADABLE_DOC, YAML_SUFFIXES,
                         RefFinding, TypeRecognizer, file_anchors, modeline_schema_text)
 
@@ -79,6 +81,7 @@ def iter_data_files(root: Path, excludes: set = DEFAULT_EXCLUDES,
     root = root.resolve()
     inside = str(root).rstrip(os.sep) + os.sep   # a string test: `Path.is_relative_to` cost seconds on a big tree
     seen: set = set()
+    seen_inodes: set[Tuple[int, int]] = set()
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = sorted(d for d in dirnames if not dir_excluded(d, excludes))
         for fn in sorted(filenames):
@@ -89,13 +92,24 @@ def iter_data_files(root: Path, excludes: set = DEFAULT_EXCLUDES,
                 real = path.resolve(strict=True)
             except OSError:
                 continue
-            if real in seen or not real.is_file():
+            if real in seen:
+                continue
+            try:
+                st = real.stat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
                 continue
             if not str(real).startswith(inside):
                 if out_of_root is not None:
                     out_of_root.append(path)
                 continue
+            inode = inode_key(st)
+            if inode is not None and inode in seen_inodes:
+                continue
             seen.add(real)
+            if inode is not None:
+                seen_inodes.add(inode)
             yield real
 
 
