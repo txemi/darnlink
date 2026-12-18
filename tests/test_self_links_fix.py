@@ -257,3 +257,25 @@ def test_directory_named_raw_inside_a_src_link_is_still_rewritten(tmp_path, caps
     code, out, _ = _run(tmp_path, capsys, "--write")
     assert code == 0 and "rewrote 1 link(s)" in out
     assert (tmp_path / "a.md").read_text() == "[z](raw/branch/z.md)\n"
+
+
+def test_include_raw_rewrites_a_raw_link(tmp_path, capsys):
+    # Feature 028: the repo chose relative links everywhere; `--include-raw` rewrites `raw/` links too.
+    _repo(tmp_path)
+    _w(tmp_path / "informes" / "a.html", "<p>a</p>\n")
+    _w(tmp_path / "docs" / "a.md", f"[r]({BASE}/raw/branch/main/informes/a.html)\n")
+    code, out, _ = _run(tmp_path, capsys, "--include-raw", "--write")
+    assert code == 0 and "rewrote" in out
+    assert (tmp_path / "docs" / "a.md").read_text() == "[r](../informes/a.html)\n"
+
+
+def test_include_raw_keeps_the_other_rules(tmp_path, capsys):
+    # A `raw/` link to another branch, or with a query string, is still skipped with --include-raw.
+    _repo(tmp_path)
+    _w(tmp_path / "informes" / "a.html", "<p>a</p>\n")
+    _w(tmp_path / "docs" / "a.md", f"[r]({BASE}/raw/branch/other/informes/a.html)\n"
+                                    f"[q]({BASE}/raw/branch/main/informes/a.html?x=1)\n")
+    before = (tmp_path / "docs" / "a.md").read_bytes()
+    code, out, _ = _run(tmp_path, capsys, "--include-raw", "--write")
+    assert code == 0 and "(skipped: other-branch)" in out and "(skipped: query-string)" in out
+    assert (tmp_path / "docs" / "a.md").read_bytes() == before
