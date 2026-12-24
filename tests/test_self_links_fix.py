@@ -270,12 +270,15 @@ def test_include_raw_rewrites_a_raw_link(tmp_path, capsys):
 
 
 def test_include_raw_keeps_the_other_rules(tmp_path, capsys):
-    # A `raw/` link to another branch, or with a query string, is still skipped with --include-raw.
+    # A `raw/` link to another branch, with a query string, or to a missing file, is still skipped
+    # with --include-raw.
     _repo(tmp_path)
     _w(tmp_path / "informes" / "a.html", "<p>a</p>\n")
     _w(tmp_path / "docs" / "a.md", f"[r]({BASE}/raw/branch/other/informes/a.html)\n"
-                                    f"[q]({BASE}/raw/branch/main/informes/a.html?x=1)\n")
+                                    f"[q]({BASE}/raw/branch/main/informes/a.html?x=1)\n"
+                                    f"[m]({BASE}/raw/branch/main/informes/missing.html)\n")
     before = (tmp_path / "docs" / "a.md").read_bytes()
     code, out, _ = _run(tmp_path, capsys, "--include-raw", "--write")
     assert code == 0 and "(skipped: other-branch)" in out and "(skipped: query-string)" in out
+    assert "(skipped: target-missing)" in out
     assert (tmp_path / "docs" / "a.md").read_bytes() == before
