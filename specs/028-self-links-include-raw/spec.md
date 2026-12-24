@@ -26,7 +26,10 @@ files of the checked-out branch become relative links, like the `src/` ones.
 ### User Story 2 - Nothing else changes (Priority: P1)
 
 Without `--include-raw`, `raw/` links are skipped as before (`raw-url`). With it, a `raw/` link to another
-branch, to a missing file or with a query string is still skipped with its usual reason.
+branch, to a missing file or with a query string is still skipped with its usual reason. A `raw/` link with a
+`#fragment` is skipped as `raw-fragment`: a forge that renders an HTML file's source view in an iframe keeps the
+fragment on the outer page, so the rewritten link would stop jumping to its anchor (found rewriting txnet1, whose
+Forgejo uses `RENDER_CONTENT_MODE = iframe`).
 
 ---
 
@@ -34,7 +37,8 @@ branch, to a missing file or with a query string is still skipped with its usual
 
 - **FR-001**: `self-links` accepts `--include-raw` (a flag, off by default).
 - **FR-002**: With the flag, a finding whose first view segment is `raw` is decided exactly like a `src` one
-  (FR-003/FR-004 of feature 026); without it, it is skipped as `raw-url`.
+  (FR-003/FR-004 of feature 026), except that one with a fragment is skipped as `raw-fragment`; without the
+  flag, it is skipped as `raw-url`.
 - **FR-003**: `check` and the gate recipes are unchanged: they already report `raw/` self links.
 
 ## Success Criteria *(mandatory)*

@@ -10,8 +10,9 @@ All notable changes to darnlink are documented here. The format is based on
 
 - **`self-links --include-raw` (feature 028).** Rewrites `raw/` links to this repository as well, for a repository
   that decided every internal link is relative even when the target is an HTML page. Off by default: without it
-  `raw/` links are still skipped as `raw-url`. Every other rule (other branch, missing target, query string)
-  still applies.
+  `raw/` links are still skipped as `raw-url`. With it, a `raw/` link with a `#fragment` is still skipped
+  (`raw-fragment`): a forge that renders HTML in an iframe drops the fragment. Every other rule (other branch,
+  missing target, query string) still applies.
 
 ### Fixed
 

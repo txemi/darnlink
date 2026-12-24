@@ -21,6 +21,10 @@ TARGET_MISSING = "target-missing"
 # caller opts in with `--include-raw` (feature 028: the repo decided relative wins, and its forge renders
 # the source view as a page or the reader accepts one click on "Raw").
 RAW_URL = "raw-url"
+# With `--include-raw`, a `raw/` link with a fragment (`#row`) is still skipped: a forge that renders the
+# source view of an HTML file in an iframe (Forgejo `[markup.html]` with `RENDER_CONTENT_MODE = iframe`) keeps
+# the fragment on the outer page, so the link would stop jumping to its anchor.
+RAW_FRAGMENT = "raw-fragment"
 QUERY_STRING = "query-string"
 _VIEW_SEGMENT_RE = re.compile(r"/(src|raw)/(?:branch|tag|commit)/")  # the FIRST one is the view kind
 
@@ -34,13 +38,16 @@ def _current_branch(top: Path) -> Optional[str]:
 
 def _decide(finding, local: frozenset, detached: bool = False, include_raw: bool = False) -> Optional[str]:
     """None when the finding is rewritable, else the skip reason. `include_raw` (feature 028) lets a
-    `raw/` link be rewritten like a `src/` one; every other rule still applies."""
+    `raw/` link be rewritten like a `src/` one, unless it carries a fragment; every other rule still applies."""
     if finding.relative is None or finding.href_span is None:
         return TARGET_MISSING
     parts = urlsplit(finding.href)
     view = _VIEW_SEGMENT_RE.search(parts.path)
-    if view and view.group(1) == "raw" and not include_raw:
-        return RAW_URL
+    if view and view.group(1) == "raw":
+        if not include_raw:
+            return RAW_URL
+        if parts.fragment:
+            return RAW_FRAGMENT
     if parts.query:
         return QUERY_STRING
     if finding.branch not in local:
@@ -89,7 +96,8 @@ def run_cli(argv: List[str]) -> int:
                         "checked-out branch. Links to any other branch are skipped")
     parser.add_argument("--include-raw", action="store_true",
                         help="also rewrite `raw/` links (by default skipped: a relative link opens the "
-                        "source view instead of serving the file as itself)")
+                        "source view instead of serving the file as itself); one with a #fragment is still "
+                        "skipped (raw-fragment)")
     parser.add_argument("--write", action="store_true", help="rewrite in place (default: dry-run)")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)

@@ -178,7 +178,8 @@ Only links to the checked-out branch (or to `--branch NAME`, repeatable) whose t
 to another branch (`other-branch`), to a missing file (`target-missing`), `raw/` links (`raw-url`: they serve
 the file as itself, e.g. an HTML page) and links with a query string (`query-string`) are listed as skipped.
 `--include-raw` rewrites `raw/` links too, for a repository that wants every internal link relative (the reader
-then opens the source view, or the forge is set up to render it). A
+then opens the source view, or the forge is set up to render it); a `raw/` link with a `#fragment` is still
+skipped (`raw-fragment`), because an iframe-rendered page does not get the fragment. A
 `<!-- web-uuid: X -->` comment right after a rewritten link becomes `<!-- uuid: X -->`. `--json` prints the list.
 It never touches the network.
 
