@@ -281,15 +281,17 @@ def test_include_raw_keeps_the_other_rules(tmp_path, capsys):
     code, out, _ = _run(tmp_path, capsys, "--include-raw", "--write")
     assert code == 0 and "(skipped: other-branch)" in out and "(skipped: query-string)" in out
     assert "(skipped: target-missing)" in out
+    assert (tmp_path / "docs" / "a.md").read_bytes() == before
 
 
 def test_include_raw_skips_a_raw_link_with_a_fragment(tmp_path, capsys):
     # An iframe-rendered HTML page does not get the outer page's #fragment: keep anchored raw links absolute.
+    # A `src/` link with a fragment is still rewritten, keeping it.
     _repo(tmp_path)
     _w(tmp_path / "informes" / "a.html", "<p id='x'>a</p>\n")
-    _w(tmp_path / "docs" / "a.md", f"[f]({BASE}/raw/branch/main/informes/a.html#x)\n")
-    before = (tmp_path / "docs" / "a.md").read_bytes()
+    _w(tmp_path / "docs" / "a.md", f"[f]({BASE}/raw/branch/main/informes/a.html#x)\n"
+                                    f"[s]({BASE}/src/branch/main/informes/a.html#x)\n")
     code, out, _ = _run(tmp_path, capsys, "--include-raw", "--write")
     assert code == 0 and "(skipped: raw-fragment)" in out
-    assert (tmp_path / "docs" / "a.md").read_bytes() == before
-    assert (tmp_path / "docs" / "a.md").read_bytes() == before
+    assert (tmp_path / "docs" / "a.md").read_text() == \
+        f"[f]({BASE}/raw/branch/main/informes/a.html#x)\n[s](../informes/a.html#x)\n"
