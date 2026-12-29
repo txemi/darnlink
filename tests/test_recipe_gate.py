@@ -44,7 +44,7 @@ _LEAKY_ENV = (
     "DARNLINK_REF", "DARNLINK_GATE_MODE", "DARNLINK_GATE_SCOPE", "DARNLINK_GATE_FAIL_CLOSED",
     "DARNLINK_GATE_WEB", "DARNLINK_GATE_CREATE_README", "DARNLINK_GATE_TOKEN_FILE",
     "DARNLINK_GATE_DANGLING", "DARNLINK_GATE_DANGLING_MAX", "DARNLINK_GATE_SELF_LINKS",
-    "DARNLINK_GATE_SELF_LINKS_SCOPE",
+    "DARNLINK_GATE_SELF_LINKS_SCOPE", "DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW",
     "DARNLINK_GATE_OWN_WEB_FROM_ORIGIN", "DARNLINK_GATE_OWN_WEB_MAX", "DARNLINK_GATE_OWN_WEB_VERIFIABLE",
     "DARNLINK_GATE_INCLUDE_MERMAID", "DARNLINK_GATE_REPORT", "DARNLINK_GATE_ROOT",
     # The hand-off to the pinned recipe (test_recipe_handoff.py): none of these may reach a test here.
@@ -776,6 +776,7 @@ def test_self_links_scope_rewritable_added_lines(sandbox):
     r = run(cfg)
     assert r.returncode == 0, r.stdout + r.stderr
     assert "[self-link, kept: other-branch]" in r.stdout
+    assert "(staged): 1 self web link(s) kept" in r.stdout
 
     (repo / "doc.md").write_text((repo / "doc.md").read_text() + f"\n[new]({_SELF_URL})\n")
     _git(repo, "add", "doc.md")
@@ -795,6 +796,25 @@ def test_self_links_scope_knobs_reach_check(sandbox, tmp_path):
     argv = log.read_text()
     assert "--self-links-branch main" in argv and "--self-links-branch master" in argv
     assert "--self-links-include-raw" in argv
+
+
+def test_self_links_include_raw_not_a_boolean_fails(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "warn", "self_links_include_raw": "enabled"})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "self_links_include_raw='enabled'" in r.stderr and "is not a boolean" in r.stderr
+
+
+def test_self_links_scope_rewritable_without_branches_warns(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "warn", "self_links_scope": "rewritable"})
+
+    assert "without self_links_branches" in r.stderr
 
 
 def test_self_links_scope_unknown_value_warns_and_is_all(sandbox):

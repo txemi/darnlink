@@ -12,7 +12,8 @@ All notable changes to darnlink are documented here. The format is based on
   `darnlink self-links` would rewrite; the others (another branch, a `raw/` link with an anchor, a missing file, a
   query string) are listed as kept, with their reason, and never fail the gate. So a repository whose remaining
   self links cannot be relative can ratchet with `added-lines`. Two companion keys say what it judges with:
-  `self_links_branches` (default: the checked-out branch) and `self_links_include_raw`. `all`, the default, keeps
+  `self_links_branches` (default: the checked-out branch; both recipes warn when it is missing, since a detached
+  CI checkout has none) and `self_links_include_raw` (a strict boolean, env `DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW`). `all`, the default, keeps
   today's behaviour. `check` gains `--self-links-branch` and `--self-links-include-raw`, and each `self_web_link`
   finding in its JSON carries `skip`: the reason `self-links` would give, or `null`.
 

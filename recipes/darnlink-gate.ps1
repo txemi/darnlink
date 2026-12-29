@@ -319,7 +319,12 @@ if ($selfLinks -cne 'off') {
       }
     }
   }
-  if ((CfgStr 'self_links_include_raw' '') -cin @('1', 'true', 'True', 'yes', 'on')) { $slArgs += @('--self-links-include-raw') }
+  if (Read-Flag 'self_links_include_raw' 'DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW') { $slArgs += @('--self-links-include-raw') }
+  # Without declared branches `check` judges against the checked-out one: none on a detached CI checkout,
+  # so every finding would be kept (no-local-branch) and the ratchet would never bite. Say so.
+  if ($selfLinksScope -ceq 'rewritable' -and -not ($slArgs -ccontains '--self-links-branch')) {
+    [Console]::Error.WriteLine("darnlink-gate: self_links_scope=rewritable without self_links_branches judges against the checked-out branch; on a detached checkout (CI) nothing is rewritable - declare self_links_branches.")
+  }
 }
 # feature 029: with self_links_scope=rewritable, a finding `self-links` would not rewrite is shown, never counted.
 # Get-SelfKept: the findings that are only shown; the caller prints them and drops them from the count.
@@ -1043,6 +1048,7 @@ if ($selfLinksExcludes.Count -gt 0) {
 $selfKept = Get-SelfKept $selfF
 if ($selfKept.Count -gt 0) {
   foreach ($f in $selfKept) { Write-Output "  [self-link, kept: $($f.skip)] $($f.file):$($f.line): $($f.href)" }
+  Write-Output "darnlink-gate (staged): $($selfKept.Count) self web link(s) kept: ``self-links`` cannot make them relative (self_links_scope=rewritable; they do not fail the gate)."
   $selfF = @($selfF | Where-Object { -not $_.skip })
 }
 foreach ($f in $integ)  { Write-Output "  [integrity/$($f.kind)] $($f.file): $($f.detail)" }

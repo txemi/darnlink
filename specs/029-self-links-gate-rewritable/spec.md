@@ -62,3 +62,15 @@ Without `self_links_scope`, or with `"all"`, the gate behaves exactly as in feat
   one), FR-002 to FR-005 in the recipe tests of feature 025, for both recipes.
 - **SC-002**: txnet1, on the release that carries this feature, can set `self_links: added-lines` with
   `self_links_scope: rewritable` and its 46 kept links do not fail any commit.
+
+## Review follow-ups (PR #81)
+
+- `self_links_include_raw` is read like every other boolean key: the closed list of spellings, any case, and the
+  environment override `DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW`. Any other value stops the gate (exit 1) in both
+  recipes, so a typo can never quietly judge `raw/` links as kept.
+- With `self_links_scope: rewritable` and no `self_links_branches`, both recipes warn: on a detached checkout (CI)
+  there is no checked-out branch, so every finding would be kept and the ratchet would never bite.
+- The staged pass prints the `N self web link(s) kept` summary too (FR-004).
+- Known limit: a recipe that passes the new keys to a pinned `ref` older than 029 makes `check` exit 2 (unknown
+  option), which the recipe reads as unreachable. Pin the recipe and the `ref` together, as the hand-off digests
+  already require.

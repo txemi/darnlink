@@ -519,9 +519,14 @@ if [ "$SELF_LINKS" != off ]; then
         else echo "darnlink-gate: self_links_branches entry '$b' is not a branch name — ignoring it." >&2; fi
       done ;;
   esac
-  case "$(read_cfg self_links_include_raw "")" in
-    1|true|True|yes|on) SL_ARGS+=(--self-links-include-raw) ;;
-  esac
+  SL_INCLUDE_RAW="${DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW:-$(read_cfg self_links_include_raw "")}"
+  case "${SL_INCLUDE_RAW,,}" in ""|0|false|no|off) ;; 1|true|yes|on) SL_ARGS+=(--self-links-include-raw) ;;
+    *) bad_flag self_links_include_raw DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW "$SL_INCLUDE_RAW" ;; esac
+  # Without declared branches `check` judges against the checked-out one: none on a detached CI checkout,
+  # so every finding would be kept (no-local-branch) and the ratchet would never bite. Say so.
+  if [ "$SELF_LINKS_SCOPE" = rewritable ] && [[ " ${SL_ARGS[*]} " != *" --self-links-branch "* ]]; then
+    echo "darnlink-gate: self_links_scope=rewritable without self_links_branches judges against the checked-out branch; on a detached checkout (CI) nothing is rewritable — declare self_links_branches." >&2
+  fi
 fi
 export SELF_LINKS_SCOPE
 # SELF_LINKS_EXCLUDES (feature 027): repo-relative PATH PREFIXES whose files are exempt from the self_links
@@ -1339,6 +1344,10 @@ if os.environ.get("SELF_LINKS_SCOPE") == "rewritable":
     for f in self_links:
         if f.get("skip"):
             print(f"  [self-link, kept: {f['skip']}] {f['file']}:{f['line']}: {f['href']}")
+    _sl_kept = sum(1 for f in self_links if f.get("skip"))
+    if _sl_kept:
+        print(f"darnlink-gate (staged): {_sl_kept} self web link(s) kept: `self-links` cannot make them relative "
+              "(self_links_scope=rewritable; they do not fail the gate).")
     self_links = [f for f in self_links if not f.get("skip")]
 
 for f in integ:  print(f"  [integrity/{f['kind']}] {f['file']}: {f['detail']}")
