@@ -59,6 +59,7 @@ NOTE_PREFIX = "_"
 #   dangling boolean, or one of DANGLING_VALUES
 #   mode     "repair" | "check" | "max"
 #   scope    "staged" | "repo"
+#   self_scope "all" | "rewritable"
 #   ref      a non-empty string (uvx fails on "")
 #   branch   a string that is not "True"/"False" (what a JSON boolean becomes in the bash recipe)
 #   count    an integer >= 0, or a string of digits. Written without a decimal point: the bash recipe
@@ -93,6 +94,11 @@ KEYS: Dict[str, Tuple[str, str]] = {
                                "(needs forgejo_web)."),
     "own_repo": ("slug", "OWNER/REPO: how this repository is named on every forgejo_web server, for the "
                          "self_links axis when no git remote says so."),
+    "self_links_scope": ("self_scope", "all (default) counts every self_links finding; rewritable counts only "
+                                       "what `self-links` would rewrite and lists the rest as kept."),
+    "self_links_branches": ("globs", "Branch names whose self links count as rewritable (default: the checked-out "
+                                     "branch), as `self-links --branch`."),
+    "self_links_include_raw": ("flag", "Judge `raw/` self links as `self-links --include-raw` would."),
     "self_links_excludes": ("paths", "Repo-relative path prefixes whose files are exempt from the self_links "
                                      "axis only (e.g. an imported copy of another repository)."),
     "excludes": ("globs", "Directory-name globs to skip."),
@@ -119,6 +125,8 @@ def _kind_schema(kind: str) -> Dict[str, Any]:
         return {"enum": ["repair", "check", "max"]}
     if kind == "scope":
         return {"enum": ["staged", "repo"]}
+    if kind == "self_scope":
+        return {"enum": ["all", "rewritable"]}
     if kind == "ref":
         return {"type": "string", "minLength": 1}
     if kind == "branch":
@@ -162,8 +170,9 @@ def _kind_problem(kind: str, value: Any) -> str:
         if kind == "flag":
             return "is not a boolean; the recipes stop on it (exit 1)"
         return "is not one of off, warn, added-lines or repo; the recipes would treat it as off"
-    if kind in ("mode", "scope"):
-        allowed = ("repair", "check", "max") if kind == "mode" else ("staged", "repo")
+    if kind in ("mode", "scope", "self_scope"):
+        allowed = {"mode": ("repair", "check", "max"), "scope": ("staged", "repo"),
+                   "self_scope": ("all", "rewritable")}[kind]
         if value in allowed:
             return ""
         return f"is not one of {', '.join(allowed)} (lower case)"

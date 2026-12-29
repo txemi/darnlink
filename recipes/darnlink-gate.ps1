@@ -297,6 +297,36 @@ if ($selfLinks -cne 'off') {
     }
   }
 }
+# SELF_LINKS_SCOPE (feature 029): `rewritable` counts only what `self-links` would rewrite; the rest is
+# listed as kept. The two knobs it judges with travel to `check` as --self-links-branch/-include-raw.
+$selfLinksScopeRaw = if ($env:DARNLINK_GATE_SELF_LINKS_SCOPE) { $env:DARNLINK_GATE_SELF_LINKS_SCOPE } else { CfgStr 'self_links_scope' 'all' }
+$selfLinksScope = switch -regex ($selfLinksScopeRaw.ToLowerInvariant()) {
+  '^(all)?$'        { 'all'; break }
+  '^rewritable$'    { 'rewritable'; break }
+  default           { Write-Warning "darnlink-gate: unknown self_links_scope=$selfLinksScopeRaw (use all|rewritable) - treating as all."; 'all' }
+}
+if ($selfLinks -cne 'off') {
+  if (CfgHas 'self_links_branches') {
+    $slbRaw = $cfg.PSObject.Properties['self_links_branches'].Value
+    if ($null -eq $slbRaw) {
+      # null reads as absent, as read_cfg does for every key
+    } elseif ($slbRaw -isnot [System.Collections.IList] -or @(@($slbRaw) | Where-Object { $_ -isnot [string] }).Count -gt 0) {
+      Write-Warning "darnlink-gate: self_links_branches is not a list of strings - ignoring it."
+    } else {
+      foreach ($b in @($slbRaw)) {
+        if ($b -cne '' -and -not $b.StartsWith('-') -and $b -cnotmatch '\s') { $slArgs += @('--self-links-branch', $b) }
+        else { Write-Warning "darnlink-gate: self_links_branches entry '$b' is not a branch name - ignoring it." }
+      }
+    }
+  }
+  if ((CfgStr 'self_links_include_raw' '') -cin @('1', 'true', 'True', 'yes', 'on')) { $slArgs += @('--self-links-include-raw') }
+}
+# feature 029: with self_links_scope=rewritable, a finding `self-links` would not rewrite is shown, never counted.
+# Get-SelfKept: the findings that are only shown; the caller prints them and drops them from the count.
+function Get-SelfKept($findings) {
+  if ($selfLinksScope -cne 'rewritable') { return ,@() }
+  return ,@($findings | Where-Object { $_.skip })
+}
 
 # realpath, as the bash recipe's `os.path.realpath`: darnlink reports RESOLVED absolute paths, so a
 # path that goes through a symlink or a junction has to be resolved here too, or the finding never
@@ -872,6 +902,12 @@ if ($scope -cne 'staged') {
     if ($slAll -gt $script:axisFindings.Count) {
       [Console]::Error.WriteLine("darnlink-gate: $($slAll - $script:axisFindings.Count) self web link(s) exempted by self_links_excludes.")
     }
+    $slKept = Get-SelfKept $script:axisFindings
+    if ($slKept.Count -gt 0) {
+      foreach ($f in $slKept) { [Console]::Error.WriteLine("  [self-link, kept: $($f.skip)] $($f.file):$($f.line): $($f.href)") }
+      $script:axisFindings = @($script:axisFindings | Where-Object { -not $_.skip })
+      [Console]::Error.WriteLine("darnlink-gate: $($slKept.Count) self web link(s) kept: ``self-links`` cannot make them relative (self_links_scope=rewritable; they do not fail the gate).")
+    }
     $slN = $script:axisFindings.Count
     if ($slN -gt 0) {
       foreach ($f in $script:axisFindings) {
@@ -1003,6 +1039,11 @@ if ($selfLinksExcludes.Count -gt 0) {
   $selfAll = $selfF.Count
   $selfF = @($selfF | Where-Object { -not (Test-SelfExempt $_) })
   if ($selfAll -gt $selfF.Count) { Write-Output "darnlink-gate (staged): $($selfAll - $selfF.Count) self web link(s) exempted by self_links_excludes." }
+}
+$selfKept = Get-SelfKept $selfF
+if ($selfKept.Count -gt 0) {
+  foreach ($f in $selfKept) { Write-Output "  [self-link, kept: $($f.skip)] $($f.file):$($f.line): $($f.href)" }
+  $selfF = @($selfF | Where-Object { -not $_.skip })
 }
 foreach ($f in $integ)  { Write-Output "  [integrity/$($f.kind)] $($f.file): $($f.detail)" }
 foreach ($f in $strict) { Write-Output "  [strict/$($f.kind)] $($f.file): $($f.detail)" }

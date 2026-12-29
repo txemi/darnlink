@@ -396,6 +396,23 @@ CASES = [
     # Follow-up of 027: entries are normalised the same way (`.` and empty components dropped), a
     # backslash is invalid in both, the warning quotes the entry as written, and a lone string is not
     # flattened into a list.
+    # Feature 029: `self_links_scope: rewritable` counts only what `self-links` would rewrite; the branches and
+    # `--include-raw` it judges with reach the JSON run of `check`.
+    Case("self_links_scope=rewritable-kept", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_scope": "rewritable", "self_links_branches": ["other"]}, 0,
+         [CHECK, SELF_JSON + " --self-links-branch other"], "[self-link, kept: other-branch]"),
+    Case("self_links_scope=all-counts-it", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_scope": "all", "self_links_branches": ["other"]}, 1,
+         [CHECK, SELF_JSON + " --self-links-branch other"], "-> use T.md"),
+    Case("self_links_scope=rewritable-counts", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_scope": "rewritable", "self_links_branches": ["main"], "self_links_include_raw": True}, 1,
+         [CHECK, SELF_JSON + " --self-links-branch main --self-links-include-raw"], "-> use T.md"),
+    Case("self_links_scope=maybe", self_link,
+         {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
+          "self_links_scope": "maybe"}, 1, [CHECK, SELF_JSON], "unknown self_links_scope=maybe"),
     Case("self_links_excludes-normalised", self_link,
          {"ref": "x", "forgejo_web": ["https://forge.example"], "own_repo": "o/r", "self_links": "repo",
           "self_links_excludes": ["./A.md/"]}, 0, [CHECK, SELF_JSON], "exempted by self_links_excludes"),

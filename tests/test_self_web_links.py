@@ -199,3 +199,47 @@ def test_branch_name_with_slash_is_split_by_known_branches(tmp_path, capsys):
     _, axis, _ = _axis(tmp_path, capsys)
     (f,) = axis["findings"]
     assert (f["branch"], f["path"], f["relative"]) == ("feat/x", "docs/t.md", "docs/t.md")
+
+
+# --- feature 029: each finding carries what `self-links` would do with it ---------------------------------------
+
+def _repo_on_main(tmp_path: Path) -> None:
+    subprocess.run(["git", "init", "-q", "-b", "main", str(tmp_path)], check=True, env=GIT_ENV)
+    _w(tmp_path / "docs" / "t.md", "# t\n")
+    _w(tmp_path / "r.html", "<p>r</p>\n")
+
+
+def _skips(tmp_path, capsys, *extra):
+    _code, axis, _err = _axis(tmp_path, capsys, *extra)
+    return {f["line"]: f["skip"] for f in axis["findings"]}
+
+
+def test_skip_is_the_rewrite_decision(tmp_path, capsys):
+    _repo_on_main(tmp_path)
+    _w(tmp_path / "a.md", "\n".join([
+        f"[1]({BASE}/src/branch/main/docs/t.md)",           # rewritable
+        f"[2]({BASE}/src/branch/reports/docs/t.md)",        # another branch
+        f"[3]({BASE}/raw/branch/main/r.html)",              # raw, no --include-raw
+        f"[4]({BASE}/src/branch/main/gone.md)",             # missing target
+        f"[5]({BASE}/src/branch/main/docs/t.md?display=source)",
+    ]) + "\n")
+    assert _skips(tmp_path, capsys) == {1: None, 2: "other-branch", 3: "raw-url", 4: "target-missing",
+                                        5: "query-string"}
+
+
+def test_skip_with_include_raw_and_branches(tmp_path, capsys):
+    _repo_on_main(tmp_path)
+    _w(tmp_path / "a.md", "\n".join([
+        f"[1]({BASE}/raw/branch/main/r.html)",
+        f"[2]({BASE}/raw/branch/main/r.html#row)",
+        f"[3]({BASE}/src/branch/master/docs/t.md)",
+    ]) + "\n")
+    assert _skips(tmp_path, capsys, "--self-links-include-raw", "--self-links-branch", "main",
+                  "--self-links-branch", "master") == {1: None, 2: "raw-fragment", 3: None}
+
+
+def test_skip_does_not_change_count_or_exit_code(tmp_path, capsys):
+    _repo_on_main(tmp_path)
+    _w(tmp_path / "a.md", f"[1]({BASE}/src/branch/other/docs/t.md)\n")
+    code, axis, _err = _axis(tmp_path, capsys)
+    assert code == 0 and axis["count"] == 1 and axis["findings"][0]["skip"] == "other-branch"
