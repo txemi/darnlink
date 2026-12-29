@@ -142,8 +142,8 @@
 #     kept, with the reason (another branch, a raw/ link with an anchor, a missing file...): they cannot be
 #     relative, so a ratchet on them would refuse a link that has no fix (feature 029).
 #   self_links_branches (default []: the checked-out branch) and self_links_include_raw (default false;
-#     env DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW; a strict boolean like every flag here: any other value
-#     stops the gate): what `rewritable` judges with, as `self-links --branch` and `--include-raw`.
+#     env DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW; a strict boolean like every flag here: while self_links is
+#     on, any other value stops the gate): what `rewritable` judges with, as `self-links --branch` and `--include-raw`.
 #     `rewritable` without branches warns: a detached CI checkout has no branch, so nothing would count.
 # ⚠️ In CI prefer the ENV VAR over the json key: reading the json needs python3, so if python3 is
 #    missing the key is silently lost — and "python3 missing" is one of the very cases fail-closed
