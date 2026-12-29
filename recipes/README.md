@@ -76,6 +76,22 @@ is that orchestration in one place; a consumer carries only a tiny config + a 3-
   findings were exempted; an entry that is absolute, has `..` or glob characters is warned about and
   ignored. Both recipes support it.
 
+- `self_links_scope` (default `all`; env `DARNLINK_GATE_SELF_LINKS_SCOPE`) → `rewritable` makes the
+  `self_links` axis count only the findings `darnlink self-links` would rewrite (feature 029). The others
+  (a link to another branch, a `raw/` link with an anchor, a missing target, a query string) print as
+  `[self-link, kept: <reason>] file:line: <href>`, with a summary, and never fail the gate: they cannot
+  be made relative, so a ratchet on them would refuse a link that has no fix. This is what lets a repository
+  whose remaining self links are all of that kind move from `warn` to `added-lines`. Two companion keys say
+  what it judges with, as `self-links` does:
+  - `self_links_branches` (default `[]`: the checked-out branch) → the branch names whose links count as
+    this tree (`--branch`). **Declare it in CI**: a detached checkout has no branch, so every finding would
+    be kept; both recipes warn when `rewritable` has none.
+  - `self_links_include_raw` (default `false`; env `DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW`) → judge `raw/`
+    links as `--include-raw` would. A strict boolean, like every flag: any other value stops the gate.
+
+  An unknown `self_links_scope` is warned about and read as `all`. Pin the recipe and the `ref` together:
+  an older `ref` does not know the options these keys pass to `check`. Both recipes support them.
+
 - `web` (opt-in, **default off**, `mode=max` only) → adds a whole-repo `web-check --online` pass:
   cross-repo Markdown links to **other GitHub repos** must resolve to the destination file's `uuid`,
   read over the network and anchored with `<!-- web-uuid: X -->`.
