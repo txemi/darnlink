@@ -287,6 +287,14 @@
       ],
       "description": "Absolute web links to a file of this repository: off, warn, added-lines or repo (needs forgejo_web)."
     },
+    "self_links_branches": {
+      "description": "Branch names whose self links count as rewritable (default: the checked-out branch), as `self-links --branch`.",
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "type": "array"
+    },
     "self_links_excludes": {
       "description": "Repo-relative path prefixes whose files are exempt from the self_links axis only (e.g. an imported copy of another repository).",
       "items": {
@@ -294,6 +302,34 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "self_links_include_raw": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "",
+            "0",
+            "false",
+            "no",
+            "off",
+            "1",
+            "true",
+            "yes",
+            "on"
+          ]
+        }
+      ],
+      "description": "Judge `raw/` self links as `self-links --include-raw` would."
+    },
+    "self_links_scope": {
+      "description": "all (default) counts every self_links finding; rewritable counts only what `self-links` would rewrite and lists the rest as kept.",
+      "enum": [
+        "all",
+        "rewritable"
+      ]
     },
     "web": {
       "anyOf": [

@@ -206,7 +206,8 @@ def _self_web_identities(root: Path, forgejo: Sequence, own_repo: Optional[str])
 
 def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
                only: Optional[set] = None, report: Optional[Path] = None,
-               forgejo: Sequence = (), own_repo: Optional[str] = None) -> int:
+               forgejo: Sequence = (), own_repo: Optional[str] = None,
+               self_links_branches: Sequence[str] = (), self_links_include_raw: bool = False) -> int:
     """Feature 007: report-only gate. Run BOTH checks (integrity + strict) in one invocation and
     return a distinguishable exit code. Never writes. `--robustify` alone does not catch a broken
     robust link, and plain `darnlink .` does not catch an un-anchored plain link — a gate that runs
@@ -260,6 +261,7 @@ def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
     # Informational, same FR-049 reasoning as `dangling`: never in `code`. Off without --forgejo (the
     # payload key stays, count 0, so its shape is stable).
     self_web: list = []
+    self_web_skip: list = []
     if forgejo:
         from .weblinks import find_self_web_links
         identities, repo_top, branches = _self_web_identities(root, forgejo, own_repo)
@@ -271,6 +273,11 @@ def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
         else:
             self_web = find_self_web_links(root, forgejo, identities, repo_root=repo_top, branches=branches,
                                            block_markers=block_markers, excludes=excludes, only=only)
+            # 029: what `self-links` would do with each finding, with the same branches and --include-raw,
+            # so a gate can count only what can be made relative (`self_links_scope: rewritable`).
+            from .self_links_fix import _decide, local_branches
+            _local, _detached = local_branches(repo_top, self_links_branches)
+            self_web_skip = [_decide(f, _local, _detached, include_raw=self_links_include_raw) for f in self_web]
 
     code = 2 if integrity_fail else (3 if strict_fail else 0)
 
@@ -328,8 +335,8 @@ def _run_check(root: Path, excludes: set, as_json: bool, block_markers: tuple,
             "count": len(self_web),
             "findings": [{"kind": f.kind, "file": str(f.file), "detail": f.detail, "line": f.line,
                           "href": f.href, "branch": f.branch, "path": f.path,
-                          "relative": f.relative}
-                         for f in self_web],
+                          "relative": f.relative, "skip": skip}
+                         for f, skip in zip(self_web, self_web_skip)],
         },
     }
     # `--report FILE`: the same document `--json` prints, written to a file while the text report
@@ -434,6 +441,13 @@ def _run_check_cli(argv: List[str]) -> int:
                         help="(feature 024) how this repo is named on every --forgejo server, for when "
                              "the git remote is a bare IP or an ssh alias that matches none of the "
                              "declared names. Compared case-insensitively")
+    parser.add_argument("--self-links-branch", action="append", default=[], metavar="NAME",
+                        help="(feature 029) a branch whose self links `self-links` may rewrite (repeatable); "
+                             "only sets the `skip` field of each self_web_link finding. Default: the "
+                             "checked-out branch")
+    parser.add_argument("--self-links-include-raw", action="store_true",
+                        help="(feature 029) judge `raw/` self links as `self-links --include-raw` would, for "
+                             "the `skip` field")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--report", metavar="FILE", type=Path,
                         help="also write the --json document to FILE; stdout keeps the text report "
@@ -467,7 +481,8 @@ def _run_check_cli(argv: List[str]) -> int:
         print(f"error: {bad}", file=sys.stderr)
         return 1
     return _run_check(root, excludes, args.json, tuple(args.ignore_block), only=only, report=args.report,
-                      forgejo=forgejo, own_repo=own_repo)
+                      forgejo=forgejo, own_repo=own_repo, self_links_branches=args.self_links_branch,
+                      self_links_include_raw=args.self_links_include_raw)
 
 
 #: How many `web_unverifiable` findings the text report lists individually. They are informational

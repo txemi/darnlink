@@ -36,6 +36,16 @@ def _current_branch(top: Path) -> Optional[str]:
     return (_git(top, "symbolic-ref", "--short", "-q", "HEAD") or "").strip() or None
 
 
+def local_branches(top: Path, given: Sequence[str] = ()) -> "tuple[frozenset, bool]":
+    """The branches whose links may be rewritten, and whether HEAD is detached. `given` (`--branch`, or the
+    gate's `self_links_branches`) wins; without it, the checked-out branch. Shared by `self-links` and the
+    `skip` field of `check` (feature 029), so both judge a link the same way."""
+    if given:
+        return frozenset(given), False
+    cur = _current_branch(top)
+    return (frozenset([cur]) if cur else frozenset()), cur is None
+
+
 def _decide(finding, local: frozenset, detached: bool = False, include_raw: bool = False) -> Optional[str]:
     """None when the finding is rewritable, else the skip reason. `include_raw` (feature 028) lets a
     `raw/` link be rewritten like a `src/` one, unless it carries a fragment; every other rule still applies."""
@@ -126,15 +136,9 @@ def run_cli(argv: List[str]) -> int:
               "and no --own-repo was given", file=sys.stderr)
     found = find_self_web_links(root, forgejo, identities, repo_root=top, excludes=set(DEFAULT_EXCLUDES) | set(args.exclude),
                                 branches=branches, block_markers=tuple(args.ignore_block))
-    detached = False
-    if args.branch:
-        local = frozenset(args.branch)
-    else:
-        cur = _current_branch(top)
-        local = frozenset([cur]) if cur else frozenset()
-        detached = cur is None
-        if detached:
-            print("darnlink: note: detached HEAD: no local branch; pass --branch to rewrite", file=sys.stderr)
+    local, detached = local_branches(top, args.branch or ())
+    if detached:
+        print("darnlink: note: detached HEAD: no local branch; pass --branch to rewrite", file=sys.stderr)
 
     rows = []
     by_file: dict = {}

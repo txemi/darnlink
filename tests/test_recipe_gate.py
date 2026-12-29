@@ -44,6 +44,7 @@ _LEAKY_ENV = (
     "DARNLINK_REF", "DARNLINK_GATE_MODE", "DARNLINK_GATE_SCOPE", "DARNLINK_GATE_FAIL_CLOSED",
     "DARNLINK_GATE_WEB", "DARNLINK_GATE_CREATE_README", "DARNLINK_GATE_TOKEN_FILE",
     "DARNLINK_GATE_DANGLING", "DARNLINK_GATE_DANGLING_MAX", "DARNLINK_GATE_SELF_LINKS",
+    "DARNLINK_GATE_SELF_LINKS_SCOPE", "DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW",
     "DARNLINK_GATE_OWN_WEB_FROM_ORIGIN", "DARNLINK_GATE_OWN_WEB_MAX", "DARNLINK_GATE_OWN_WEB_VERIFIABLE",
     "DARNLINK_GATE_INCLUDE_MERMAID", "DARNLINK_GATE_REPORT", "DARNLINK_GATE_ROOT",
     # The hand-off to the pinned recipe (test_recipe_handoff.py): none of these may reach a test here.
@@ -732,6 +733,98 @@ def test_self_links_unknown_value_warns_and_is_off(sandbox):
 
     assert r.returncode == 0, r.stdout + r.stderr
     assert "unknown self_links=sometimes" in r.stderr
+
+
+# --- self_links_scope (029): count only what `self-links` would rewrite -----------------------------------
+
+_OTHER_BRANCH_URL = "https://forge.example/o/r/raw/branch/reports/R.html"
+
+
+def test_self_links_scope_rewritable_keeps_a_link_to_another_branch(sandbox):
+    repo, run = sandbox
+    (repo / "R.html").write_text("<p>r</p>\n")
+    (repo / "doc.md").write_text(f"# doc\n\n[live]({_OTHER_BRANCH_URL})\n")
+    _commit(repo, "base")
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_scope": "rewritable", "self_links_include_raw": True,
+             "self_links_branches": ["main"]})
+
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "[self-link, kept: other-branch] " in r.stderr and f"doc.md:3: {_OTHER_BRANCH_URL}" in r.stderr
+    assert "1 self web link(s) kept" in r.stderr
+
+
+def test_self_links_scope_all_still_fails_on_it(sandbox):
+    repo, run = sandbox
+    (repo / "doc.md").write_text(f"# doc\n\n[live]({_OTHER_BRANCH_URL})\n")
+    _commit(repo, "base")
+
+    r = run({**_SELF_CFG, "self_links": "repo"})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "kept:" not in r.stderr
+
+
+def test_self_links_scope_rewritable_added_lines(sandbox):
+    repo, run = sandbox
+    (repo / "R.html").write_text("<p>r</p>\n")
+    _repo_with_old_self_link(repo)
+    cfg = {**_SELF_CFG, "self_links": "added-lines", "scope": "staged", "self_links_scope": "rewritable",
+           "self_links_include_raw": True, "self_links_branches": ["main"]}
+    (repo / "doc.md").write_text((repo / "doc.md").read_text() + f"\n[live]({_OTHER_BRANCH_URL})\n")
+    _git(repo, "add", "doc.md")
+    r = run(cfg)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "[self-link, kept: other-branch]" in r.stdout
+    assert "(staged): 1 self web link(s) kept" in r.stdout
+
+    (repo / "doc.md").write_text((repo / "doc.md").read_text() + f"\n[new]({_SELF_URL})\n")
+    _git(repo, "add", "doc.md")
+    r = run(cfg)
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "-> use T.md" in r.stdout
+
+
+def test_self_links_scope_knobs_reach_check(sandbox, tmp_path):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+    log = tmp_path / "argv.log"
+
+    run({**_SELF_CFG, "self_links": "warn", "self_links_branches": ["main", "master"],
+         "self_links_include_raw": True}, argv_log=log)
+
+    argv = log.read_text()
+    assert "--self-links-branch main" in argv and "--self-links-branch master" in argv
+    assert "--self-links-include-raw" in argv
+
+
+def test_self_links_include_raw_not_a_boolean_fails(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "warn", "self_links_include_raw": "enabled"})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "self_links_include_raw='enabled'" in r.stderr and "is not a boolean" in r.stderr
+
+
+def test_self_links_scope_rewritable_without_branches_warns(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "warn", "self_links_scope": "rewritable"})
+
+    assert "without self_links_branches" in r.stderr
+
+
+def test_self_links_scope_unknown_value_warns_and_is_all(sandbox):
+    repo, run = sandbox
+    _repo_with_old_self_link(repo)
+
+    r = run({**_SELF_CFG, "self_links": "repo", "self_links_scope": "maybe"})
+
+    assert r.returncode == 1, r.stdout + r.stderr
+    assert "unknown self_links_scope=maybe" in r.stderr
 
 
 # --- own_web: the feature-016 keys (a list of owners, a boolean, and a budget) ---
