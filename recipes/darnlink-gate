@@ -139,8 +139,9 @@
 #     characters) are ignored with a warning; a value that is not a list of strings is ignored as a whole.
 #   self_links_scope (default all; env DARNLINK_GATE_SELF_LINKS_SCOPE): `all` counts every self_links
 #     finding; `rewritable` counts only the ones `darnlink self-links` would rewrite, and lists the rest as
-#     kept, with the reason (another branch, a raw/ link with an anchor, a missing file...): they cannot be
-#     relative, so a ratchet on them would refuse a link that has no fix (feature 029).
+#     kept, with the reason (another branch, a raw/ link (any of them unless self_links_include_raw, and even
+#     then one with an anchor), a missing file...): they cannot be relative, so a ratchet on them would refuse
+#     a link that has no fix (feature 029).
 #   self_links_branches (default []: the checked-out branch) and self_links_include_raw (default false;
 #     env DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW; a strict boolean like every flag here: while self_links is
 #     on, any other value stops the gate): what `rewritable` judges with, as `self-links --branch` and `--include-raw`.
