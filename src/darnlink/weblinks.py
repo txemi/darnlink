@@ -1492,6 +1492,7 @@ def classify_repo_link(url: str, forgejo: Sequence[ForgejoServer], repo: str
     url = url.strip()
     wanted = repo.lower()
     for _server, path in _forgejo_paths(url, forgejo, lenient=True):
+        path = re.sub(r"/{2,}", "/", path)  # `host//o/r` names the same page as `host/o/r`
         segments = path.split("/")[1:]  # the path starts with `/`
         while segments and not segments[-1]:
             segments.pop()  # a trailing slash names the same page
@@ -1550,14 +1551,16 @@ def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.P
     prefixes = sorted({urllib.parse.urlsplit(b).path for s in forgejo for b in s.all_names} - {""},
                       key=len, reverse=True)
     host_alt = "|".join(re.escape(h) for h in hosts)
-    pre = "(?:" + "|".join(re.escape(p) for p in prefixes) + ")?" if prefixes else ""
+    # Repeated slashes after the host (`host//o/r`) name the same page: every separator is `/+`.
+    pre = ("(?:" + "|".join(re.escape(p).replace("/", "/+") for p in prefixes) + ")?"
+           if prefixes else "")
     end = r"(?:\.git)?(?![A-Za-z0-9-]|\.[A-Za-z0-9_-]|[_*~]+[A-Za-z0-9])"
     rest = r"(?P<rest>/[^\s<>\"'`()\[\]{}|\\^]*)?"
-    target = rf"(?P<owner>{re.escape(owner)})/(?P<repo>{re.escape(name)}){end}{rest}"
+    target = rf"(?P<owner>{re.escape(owner)})/+(?P<repo>{re.escape(name)}){end}{rest}"
     return [
         re.compile(rf"(?<![A-Za-z0-9+.-])(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[^\s/@<>\"'`]*@)?"
-                   rf"(?P<host>{host_alt})(?::\d+)?{pre}/{target}", re.IGNORECASE),
-        re.compile(rf"(?<![A-Za-z0-9.-])[A-Za-z0-9._-]+@(?P<host>{host_alt}):/?{target}", re.IGNORECASE),
+                   rf"(?P<host>{host_alt})(?::\d+)?{pre}/+{target}", re.IGNORECASE),
+        re.compile(rf"(?<![A-Za-z0-9.-])[A-Za-z0-9._-]+@(?P<host>{host_alt}):/*{target}", re.IGNORECASE),
     ]
 
 
@@ -1565,7 +1568,8 @@ def _mention_key(m: "re.Match") -> Tuple[str, str, str, str]:
     """A mention, normalised for comparison: host without scheme, port or userinfo; owner; repo
     without `.git`; and the rest of the path without query, fragment, trailing slash or trailing
     punctuation. All lowercased."""
-    rest = re.split(r"[?#]", m["rest"] or "", maxsplit=1)[0].rstrip(_MENTION_TRAILER).rstrip("/")
+    rest = re.split(r"[?#]", m["rest"] or "", maxsplit=1)[0].rstrip(_MENTION_TRAILER)
+    rest = re.sub(r"/{2,}", "/", rest).rstrip("/")
     return (m["host"].lower(), m["owner"].lower(), m["repo"].lower(), rest.lower())
 
 
@@ -1583,6 +1587,35 @@ def _quote_line(line: str, column: int) -> str:
         begin = max(0, min(column - 40, len(text) - MENTION_TEXT_MAX))
         text = text[begin:begin + MENTION_TEXT_MAX]
     return text.strip()
+
+
+#: Userinfo in a URL (`user:pass@`, `token@`), after the `//` of a scheme or a protocol-relative URL.
+_URL_USERINFO_RE = re.compile(r"(?<=//)[^\s/@<>\"'`]+@")
+#: The user of an scp-like remote (`user@host:owner/repo`); a token can sit there as well.
+_SCP_USER_RE = re.compile(r"(?<![\w/.@-])[^\s/@<>\"'`:]+@(?=[A-Za-z0-9.-]+:)")
+#: What looks like a credential in a quoted line: `key=value` / `key: value` for the usual names,
+#: an `Authorization:` header, a bearer token, and the token prefixes of the usual forges.
+_CREDENTIAL_RES = (
+    re.compile(r"(?i)(\b(?:authorization|proxy-authorization)\s*[:=]\s*).+"),
+    re.compile(r"(?i)(\bbearer\s+)[^\s\"'`]+"),
+    re.compile(r"(?i)(\b[\w.-]*(?:token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|credential)"
+               r"[\w.-]*[\"']?\s*[:=]\s*[\"']?)[^\s\"'`,;&]+"),
+    re.compile(r"(\b(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat|gldt|glptt|xox[abprs])[-_])[A-Za-z0-9_-]+"),
+)
+
+
+def redact_userinfo(url: str) -> str:
+    """A URL with any userinfo (`user:pass@`, `token@`) replaced by `***@`."""
+    return _URL_USERINFO_RE.sub("***@", url)
+
+
+def redact_text(text: str) -> str:
+    """A quoted line with userinfo and anything that looks like a credential replaced by `***`.
+    Over-redacting a harmless word costs nothing; printing a token is a leak."""
+    text = _SCP_USER_RE.sub("***@", redact_userinfo(text))
+    for rx in _CREDENTIAL_RES:
+        text = rx.sub(lambda m: m.group(1) + "***", text)
+    return text
 
 
 def _read_bytes(path: Path) -> bytes:
@@ -1650,7 +1683,7 @@ def find_links_to_repo(
         scan.unreadable_files.append((Path(e.filename) if e.filename else root, "unreadable directory"))
 
     for f in iter_markdown_files(root, excludes, out_of_root=out_of_root, all_files=True,
-                                 onerror=walk_error):
+                                 onerror=walk_error, dir_links_out_of_root=True):
         try:
             size = f.stat().st_size
             if size > SCAN_MAX_BYTES:
@@ -1666,6 +1699,12 @@ def find_links_to_repo(
         except UnicodeDecodeError as e:
             if _host_in_bytes(f, hosts):
                 scan.unreadable_files.append((f, f"not UTF-8 (byte {e.start})"))
+            continue
+        if "\x00" in content:
+            # Valid UTF-8 that holds NUL bytes is a binary, or UTF-16 without a BOM, whose text the
+            # line search would not see: judged by its raw bytes, like a file that does not decode.
+            if _host_in_bytes(f, hosts):
+                scan.unreadable_files.append((f, f"contains NUL bytes (byte {content.index(chr(0))})"))
             continue
         blocks = ignored_spans(content, block_markers)
         listed: Dict[int, List[Tuple[str, str, str, str]]] = {}
@@ -1683,7 +1722,7 @@ def find_links_to_repo(
                     continue
                 kind, ref, path = hit
                 line = content.count("\n", 0, at) + 1
-                scan.links.append(RepoLink(f, line, href.strip(), kind, ref, path, at))
+                scan.links.append(RepoLink(f, line, redact_text(href.strip()), kind, ref, path, at))
                 keys = _mentions(_normalise_text(href.strip()), res)
                 if keys:
                     key = keys[0][1]
@@ -1709,7 +1748,11 @@ def find_links_to_repo(
                 if key in spare:
                     spare.remove(key)  # one listed link accounts for one occurrence
                     continue
-                scan.unparsed_mentions.append((f, number, _quote_line(normalised, column)))
+                # Redacted BEFORE the line is cut to its window, so a cut can never leave half a
+                # token outside a pattern's reach.
+                safe = redact_text(normalised)
+                scan.unparsed_mentions.append(
+                    (f, number, _quote_line(safe, len(redact_text(normalised[:column])))))
     scan.links.sort(key=lambda r: (str(r.file), r.line, r.start))
     scan.unparsed_mentions.sort(key=lambda m: (str(m[0]), m[1]))
     scan.unreadable_files.sort(key=lambda u: str(u[0]))

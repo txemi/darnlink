@@ -227,9 +227,14 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
 - **`unreadable_files`** names, with the reason, a file that could not be opened, a directory the walk could not
   list (`unreadable directory`), and a file that is not UTF-8 (or is over 64 MiB) when its raw bytes carry a
   declared host (ASCII or UTF-16). A non-UTF-8 file without one is skipped silently, so binaries do not flood it.
+- **Nothing printed carries a credential:** userinfo (`user:pass@`, `token@`, the user of `user@host:`) becomes
+  `***@` in `url` and `text`, and `text` (and `url`) also masks what looks like one: `token=`, `password=`,
+  `secret=`, `api_key=` and similar keys, an `Authorization:` header, a bearer token, and `ghp_`, `github_pat_`,
+  `glpat-`-style prefixes. A redacted `url` is therefore not always the exact text of the link.
 - **Out of scope, and nothing else:** directories named by the default excludes (`.git`, `node_modules`, `.venv`,
   `__pycache__`, `_build`, `.tox`, `dist`, `build`); directories matching `--exclude`; `--ignore-block` regions;
-  symlinks whose target is outside the scanned root (named in `out_of_root_links`) and broken symlinks; non-UTF-8
+  symlinks, to a file or to a directory, whose target is outside the scanned root (named in `out_of_root_links`)
+  and broken symlinks; non-UTF-8
   files whose bytes carry no declared host.
 
 - **`kind`**: `file` (`src/`, `raw/`, `media/`, `blob/` or `tree/` at a ref), `pull`, `commit`, `issue`, or `other`

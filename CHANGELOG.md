@@ -24,8 +24,9 @@ All notable changes to darnlink are documented here. The format is based on
   non-UTF-8 or oversized file whose bytes carry a declared host go to `unreadable_files`. A consumer must treat
   either key, non-empty, as "not fully measured"; the help and the README list exactly what is out of scope. Exit 0
   when the list was made, empty or not; 1 on a usage error, which includes `--links-to` without `--forgejo`, with
-  `--online`, or with any flag that only means something online. Plain `web-check` keeps its strict URL reading
-  and its walk.
+  `--online`, or with any flag that only means something online. Nothing it prints carries a credential: userinfo
+  and credential-looking values are masked as `***` in `url` and `text`. Plain `web-check` keeps its strict URL
+  reading and its walk.
 
 ## [0.46.0] — 2026-12-29
 

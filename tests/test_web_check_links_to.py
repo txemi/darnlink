@@ -377,11 +377,13 @@ def test_binary_files_are_listed_only_when_they_carry_the_host(tmp_path, capsys)
 
 
 def test_a_valid_utf8_text_file_is_never_hidden_by_the_binary_rule(tmp_path, capsys):
-    # C: a NUL byte or an odd extension does not make a decodable file "binary"
-    _w(tmp_path / "data.bin", f"\x00\x01 {R}/pulls/9\n")
+    # C: an odd extension does not make a decodable file "binary"; one with NUL bytes that holds
+    # the host is reported unreadable, never dropped
+    _w(tmp_path / "data.bin", f"\x01 {R}/pulls/9\n")
+    _w(tmp_path / "nul.dat", f"\x00\x01 {R}/pulls/9\n")
     out = _scan(tmp_path, capsys)
     assert [m["file"] for m in out["unparsed_mentions"]] == ["data.bin"]
-    assert out["unreadable_files"] == []
+    assert [u["file"] for u in out["unreadable_files"]] == ["nul.dat"]
 
 
 def test_large_file_is_unreadable_only_with_the_host(tmp_path, capsys, monkeypatch):
@@ -420,3 +422,66 @@ def test_walk_error_hook_is_only_on_the_links_to_path(tmp_path, monkeypatch):
     monkeypatch.setattr(fi.os, "walk", spy)
     list(fi.iter_markdown_files(tmp_path))
     assert calls == [None]
+
+
+# --- Round 4: nothing the option prints may carry a credential ---
+
+SECRET = "SECRETTOKEN0123456789"
+
+
+@pytest.mark.parametrize("name, text", [
+    (".env", f"url = https://bot:{SECRET}@forge.example.test/acme/handbook.git\n"),
+    ("ci.yaml", f"remote: https://{SECRET}@forge.example.test/acme/handbook\n"),
+    ("deploy.sh", f"git clone {SECRET}@forge.example.test:acme/handbook.git\n"),
+    ("a.md", f"[x](https://bot:{SECRET}@forge.example.test/acme/handbook/pulls/1)\n"),
+    ("b.md", f"see {R}/pulls/2 with token={SECRET} and password: {SECRET}\n"),
+    ("c.txt", f"Authorization: Bearer {SECRET} for {R}\n"),
+    ("d.txt", f"{R}/issues/3 ghp_{SECRET} glpat-{SECRET}\n"),
+    ("e.md", f"[x]({R}/raw/branch/main/a.md?access_token={SECRET})\n"),
+    ("f.txt", "x" * 300 + f" token={SECRET} " + "y" * 30 + f" {R}\n"),   # cut to a window
+    ("g.txt", f"https://bot:{SECRET.replace('0', '%30')}@forge.example.test/acme/handbook\n"),
+])
+def test_no_credential_is_ever_printed(tmp_path, capsys, name, text):
+    _w(tmp_path / name, text)
+    out = _scan(tmp_path, capsys)
+    printed = json.dumps(out)
+    assert out["links"] or out["unparsed_mentions"], out
+    assert SECRET not in printed and SECRET.replace("0", "%30") not in printed
+    assert "***" in printed
+
+
+def test_utf16_without_bom_is_unreadable_when_it_holds_the_host(tmp_path, capsys):
+    # 2: NUL bytes decode as UTF-8, so they are judged by the raw bytes
+    (tmp_path / "notes.txt").write_bytes(f"see {R}/pulls/1\n".encode("utf-16-le"))
+    (tmp_path / "blob.bin").write_bytes(b"\x00\x01\x02 nothing")
+    out = _scan(tmp_path, capsys)
+    assert [u["file"] for u in out["unreadable_files"]] == ["notes.txt"]
+    assert "NUL" in out["unreadable_files"][0]["reason"]
+
+
+def test_repeated_slashes_after_the_host(tmp_path, capsys):
+    # 3
+    _w(tmp_path / "a.md", f"[a]({TS}//acme//handbook/pulls/1)\n\nbare {TS}//acme/handbook here\n")
+    out = _scan(tmp_path, capsys)
+    assert [(x["line"], x["kind"]) for x in out["links"]] == [(1, "pull")]
+    assert [m["line"] for m in out["unparsed_mentions"]] == [3]
+
+
+def test_directory_symlink_out_of_root_is_named(tmp_path, capsys):
+    # 4: on the links-to path only
+    outside = tmp_path / "outside"
+    _w(outside / "a.md", f"[x]({R}/pulls/1)\n")
+    root = tmp_path / "root"
+    _w(root / "b.md", "x\n")
+    try:
+        (root / "linked").symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks not available")
+    out = json.loads((_run_web_check_cli([str(root), "--links-to", "acme/handbook", "--forgejo", TS]),
+                      capsys.readouterr().out)[1])
+    assert out["out_of_root_links"] == [str(root / "linked")]
+    # The plain walk is unchanged: it does not name directory links.
+    from darnlink.frontmatter_index import iter_markdown_files
+    plain: list = []
+    list(iter_markdown_files(root, out_of_root=plain))
+    assert plain == []

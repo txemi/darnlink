@@ -51,13 +51,16 @@ def iter_markdown_files(
     out_of_root: List[Path] | None = None,
     all_files: bool = False,
     onerror=None,
+    dir_links_out_of_root: bool = False,
 ) -> Iterator[Path]:
     """Yield all `.md` files under `root`, skipping excluded directory names.
 
     `all_files=True` yields every file instead of only `.md`, and `onerror` is handed to `os.walk`
     (it receives the `OSError` of a directory that could not be listed). Both exist for
     `web-check --links-to`, which must know everything it did not read; the defaults keep the walk
-    every other command relies on.
+    every other command relies on. So does `dir_links_out_of_root=True`, which also names in
+    `out_of_root` each symlinked DIRECTORY whose target is outside `root` (the walk never follows
+    a directory link, so its files are not read).
 
     Each underlying file is yielded ONCE, under its canonical path. A symlink whose target is
     already indexed is skipped: it is another NAME for the same file, not another file.
@@ -89,6 +92,16 @@ def iter_markdown_files(
     seen: set[Path] = set()
     for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         dirnames[:] = [d for d in dirnames if not dir_excluded(d, excludes)]
+        if dir_links_out_of_root and out_of_root is not None:
+            for d in dirnames:
+                link = Path(dirpath) / d
+                if link.is_symlink():
+                    try:
+                        inside = link.resolve(strict=True).is_relative_to(root)
+                    except OSError:
+                        continue  # a broken link names nothing to read
+                    if not inside:
+                        out_of_root.append(link)
         for fn in filenames:
             if not all_files and not fn.lower().endswith(".md"):
                 continue
