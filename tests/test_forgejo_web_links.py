@@ -508,6 +508,19 @@ def test_an_untracked_or_missing_file_on_a_declared_branch_stays_broken(tmp_path
         assert [f.kind for f in _kinds_for(root, url, _ml_own(root))] == ["web_not_found"], path
 
 
+@pytest.mark.parametrize("branch", ["Master-Linux", "master-linux-old", "master"])
+def test_only_the_exact_declared_branch_is_pending(tmp_path, branch):
+    root = _repo_with_tracked_file(tmp_path)
+    url = f"{TS}/acme/handbook/src/branch/{branch}/docs/a.md"
+    assert [f.kind for f in _kinds_for(root, url, _ml_own(root, default="main"))] == ["web_not_found"]
+
+
+def test_a_declared_branch_in_another_repo_is_not_pending(tmp_path):
+    root = _repo_with_tracked_file(tmp_path)
+    url = f"{TS}/acme/other/src/branch/master-linux/docs/a.md"
+    assert [f.kind for f in _kinds_for(root, url, _ml_own(root))] == ["web_not_found"]
+
+
 def test_own_repo_takes_the_pending_branches_stripped_and_drops_empty_ones(tmp_path):
     root = _repo_with_tracked_file(tmp_path)
     _git(root, "remote", "add", "origin", "https://forge.example.test/acme/handbook.git")
