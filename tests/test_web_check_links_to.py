@@ -270,12 +270,29 @@ def test_listed_links_are_not_repeated_as_mentions(tmp_path, capsys):
     assert out["unparsed_mentions"] == []
 
 
+def test_link_text_showing_its_own_destination_is_covered(tmp_path, capsys):
+    # `[URL](URL)`: one listed link covers both occurrences, also across a wrapped text and with
+    # spellings that normalise to the same URL.
+    _w(tmp_path / "a.md", f"[{R}]({R}) and [{TS}/ACME/handbook.git/]({R})\n\n"
+                          f"[see\n{R}/pulls/1]({R}/pulls/1)\n")
+    out = _scan(tmp_path, capsys)
+    assert len(out["links"]) == 3
+    assert out["unparsed_mentions"] == []
+
+
 def test_occurrences_are_counted(tmp_path, capsys):
-    # A: the URL twice on one line, listed once -> one occurrence is unaccounted for.
-    _w(tmp_path / "a.md", f"[{R}]({R})\n")
+    # A: the URL twice on one line outside the link text, listed once -> one is unaccounted for.
+    _w(tmp_path / "a.md", f"see {R} or [here]({R})\n")
     out = _scan(tmp_path, capsys)
     assert len(out["links"]) == 1
     assert [m["line"] for m in out["unparsed_mentions"]] == [1]
+
+
+def test_a_different_url_in_the_link_text_is_still_a_mention(tmp_path, capsys):
+    _w(tmp_path / "a.md", f"[see {R}/src/branch/main/a.md]({R}/issues/1)\n")
+    out = _scan(tmp_path, capsys)
+    assert [x["kind"] for x in out["links"]] == ["issue"]
+    assert len(out["unparsed_mentions"]) == 1 and "/src/branch/main/a.md" in out["unparsed_mentions"][0]["text"]
 
 
 def test_mentions_respect_excludes_and_ignore_blocks_but_not_other_repos(tmp_path, capsys):

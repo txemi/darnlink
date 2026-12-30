@@ -1670,14 +1670,14 @@ def find_links_to_repo(
         blocks = ignored_spans(content, block_markers)
         listed: Dict[int, List[Tuple[str, str, str, str]]] = {}
         if f.suffix.lower() == ".md":
-            candidates = []  # (href, offset of the href in the file)
+            candidates = []  # (href, offset of the href in the file, offset of the link)
             for href, start, span, *_ in _self_link_candidates(content, blocks + code_spans(content),
                                                                paragraph_rule=False):
                 at = span[0] if span else content.find(href, start)
-                candidates.append((href, at if at >= 0 else start))
+                candidates.append((href, at if at >= 0 else start, start))
             if include_mermaid:
-                candidates += [(w.href, w.start) for w in find_mermaid_web_links(content, blocks)]
-            for href, at in candidates:
+                candidates += [(w.href, w.start, w.start) for w in find_mermaid_web_links(content, blocks)]
+            for href, at, start in candidates:
                 hit = classify_repo_link(_BACKSLASH_ESCAPE_RE.sub(r"\1", html.unescape(href)), forgejo, repo)
                 if hit is None:
                     continue
@@ -1686,7 +1686,15 @@ def find_links_to_repo(
                 scan.links.append(RepoLink(f, line, href.strip(), kind, ref, path, at))
                 keys = _mentions(_normalise_text(href.strip()), res)
                 if keys:
-                    listed.setdefault(line, []).append(keys[0][1])
+                    key = keys[0][1]
+                    listed.setdefault(line, []).append(key)
+                    # `[https://h/o/r](https://h/o/r)`: the link text SHOWING its own destination is
+                    # part of the same link, so it accounts for that occurrence too. A different URL
+                    # in the text is still a mention of its own.
+                    first = content.count("\n", 0, start) + 1
+                    for i, part in enumerate(content[start:at].split("\n")):
+                        same = sum(1 for _, k in _mentions(_normalise_text(part), res) if k == key)
+                        listed.setdefault(first + i, []).extend([key] * same)
         offset = 0
         for number, line in enumerate(content.split("\n"), start=1):
             line_start, offset = offset, offset + len(line) + 1

@@ -220,7 +220,8 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
   https, ssh, a protocol-relative `//host`) and `user@host:owner/repo`, case-insensitively, with `_`, `*` and `~`
   read as emphasis around the URL. A mention is accounted for only when a listed link on the same line has the
   same URL (host, owner, repo and the rest of the path, ignoring scheme, port, userinfo, `.git`, query and
-  fragment), occurrence for occurrence. Anything else is listed with its line (at most 200 characters): an
+  fragment), occurrence for occurrence; a link whose text shows its own destination (`[URL](URL)`) accounts for
+  both. Anything else is listed with its line (at most 200 characters): an
   autolink, a bare URL, HTML, a link the Markdown scanner misreads, a URL in code or in the text of a link to
   something else, and every mention in a file that is not Markdown.
 - **`unreadable_files`** names, with the reason, a file that could not be opened, a directory the walk could not
