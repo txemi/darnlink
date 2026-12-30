@@ -139,6 +139,7 @@ CANONICAL = [
     {"$schema": "https://github.com/txemi/darnlink/schemas/v1/gate_config", "own_web": ["txemi"],
      "own_web_max": "3", "own_web_from_origin": "yes", "include_mermaid": "0", "ignore_blocks": ["autogrid"],
      "create_readme_excludes": ["mirrors"]},
+    {"default_branch": "master", "integration_branches": ["master-linux"], "web": True},
     {"forgejo_web": ["https://forge.example"], "self_links": "repo",
      "self_links_excludes": ["assets/products/foo/repo", "docs/vendored/", "./a/./b", "..."]},
 ]
@@ -174,6 +175,8 @@ INVALID = [
     ({"default_branch": False}, "not a string"),
     ({"ref": ""}, "non-empty string"),
     ({"excludes": "old"}, "not a list"),
+    ({"integration_branches": "master-linux"}, "not a list"),
+    ({"integration_branches": ["master-linux", ""]}, "items [1]"),
     ({"excludes": ["old", ""]}, "items [1]"),
     ({"recipe_sha256": SHA.upper()}, "lower-case hex"),
     ({"ref_tag": 28}, "not a string"),

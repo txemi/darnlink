@@ -82,6 +82,8 @@ KEYS: Dict[str, Tuple[str, str]] = {
                              "is recognised, never fetched (needs web)."),
     "own_web_from_origin": ("flag", "Take the own_web owner from the origin remote."),
     "default_branch": ("branch", "The default branch, to tell a pending link from a broken one."),
+    "integration_branches": ("globs", "Branches besides default_branch whose links to this repository are "
+                                      "judged against the checked-out tree (needs web)."),
     "include_mermaid": ("flag", "Also watch the links in mermaid `click` directives (needs web)."),
     "own_web_max": ("count", "How many own_web findings are tolerated (a budget)."),
     "own_web_verifiable": ("flag", "An owned destination that cannot be read fails (needs web and an "

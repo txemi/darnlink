@@ -6,6 +6,18 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`web-check --pending-branch NAME` and the gate key `integration_branches`.** The pending-on-default-branch rung
+  (a 404 to a file tracked in this tree is `web_unverifiable`, not `web_not_found`) only looked at links on the
+  default branch. A repo whose default branch is `master` but whose docs link to its integration branch
+  (`…/src/branch/master-linux/<path>`) went red on a CI build of an older commit: the links were right in its own
+  tree, but a later merge had moved the file on the live web. Branches declared with `--pending-branch`
+  (repeatable; `OwnRepo.extra_refs`) are now judged the same way. A `tag/` or `commit/` link, or a SHA-looking ref,
+  is never forgiven, declared or not. Both recipes read `integration_branches` (a list of branch names, like
+  `self_links_branches`) and pass one `--pending-branch` per valid entry; the "rung is INERT" note now fires only
+  when there is neither a default branch nor a declared one.
+
 ## [0.46.0] — 2026-12-29
 
 ### Added

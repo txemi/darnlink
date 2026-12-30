@@ -782,6 +782,11 @@ class OwnRepo:
     #: (server key, `owner/repo` lowercased) for every remote on a DECLARED Forgejo server — how
     #: this same repository is named there. Empty when no server is declared.
     forgejo_slugs: frozenset = frozenset()
+    #: Branches BESIDES `default_ref` whose links are judged against this tree the same way —
+    #: typically an integration branch the docs link to (`src/branch/master-linux/...`) while the
+    #: default branch is another one. Declared by the repo (`--pending-branch`,
+    #: `integration_branches`), never guessed. Empty: only the default branch counts.
+    extra_refs: frozenset = frozenset()
 
 
 def _pendiente_en_la_rama_por_defecto(gu: "GithubUrl", own: Optional["OwnRepo"]) -> Optional[str]:
@@ -822,7 +827,16 @@ def _pendiente_en_la_rama_por_defecto(gu: "GithubUrl", own: Optional["OwnRepo"])
     #     — it will never resolve — and was forgiven all the same. This file already ships the
     #     detector (`_IMMUTABLE_REF_RE`, used for exactly this in FR-006); requiring the default
     #     branch is stronger still and does not depend on guessing what an immutable ref looks like.
-    if not own.default_ref or gu.ref != own.default_ref:
+    #
+    #     OR A BRANCH THE REPO DECLARED (`OwnRepo.extra_refs`). Measured: a repo whose default
+    #     branch is `master` links its docs to its INTEGRATION branch (`src/branch/master-linux/…`),
+    #     where work lands first. A CI build of an older commit sees links that are right in its own
+    #     tree but 404 on the live web (a later merge moved the file), and went red. Such a branch
+    #     moves exactly like the default one, so it is judged the same way — but only when declared,
+    #     and never when the ref looks immutable (a SHA), whatever the declaration says.
+    on_default = bool(own.default_ref) and gu.ref == own.default_ref
+    on_declared = gu.ref in own.extra_refs and not gu.is_immutable_ref()
+    if not (on_default or on_declared):
         return None
     # (3) THE PATH, CONFINED TO THE TREE. URL paths are PERCENT-ENCODED, and this matters daily
     #     here: folder names carry a timezone offset (`…T104500+0200_…`), which in a URL is `%2B`.
@@ -997,9 +1011,11 @@ def _classify(link: WebLink, gu: Optional[GithubUrl], status: int, dest_uuid: Op
         if pending:
             what = (f"`{gu.path}` is a" if pending == unquote(gu.path)
                     else f"`{gu.path}` is a folder whose `{DIR_ANCHOR}` is a")
+            rama = ("the default branch" if own is not None and gu.ref == own.default_ref
+                    else "the declared integration branch")
             return WebFinding("web_unverifiable", f, link.href,
-                              f"destination 404s on the default branch `{gu.ref}` but {what} "
-                              "TRACKED FILE in this working tree — pending on the default branch, not "
+                              f"destination 404s on {rama} `{gu.ref}` but {what} "
+                              f"TRACKED FILE in this working tree — pending on {rama}, not "
                               "broken. It resolves when this branch merges (or stays pending if the "
                               "branch is abandoned); blocking here would block that merge")
         return WebFinding("web_not_found", f, link.href,

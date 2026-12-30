@@ -146,6 +146,11 @@
 #     env DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW; a strict boolean like every flag here: while self_links is
 #     on, any other value stops the gate): what `rewritable` judges with, as `self-links --branch` and `--include-raw`.
 #     `rewritable` without branches warns: a detached CI checkout has no branch, so nothing would count.
+#   integration_branches (default []; needs `web`): branches BESIDES default_branch whose links to this
+#     repository are judged against the checked-out tree, as `web-check --pending-branch`: a 404 to a file
+#     tracked here is pending, not broken. For docs that link to an integration branch (`master-linux`)
+#     while the default branch is another one. Not a list of strings: ignored as a whole, with a warning;
+#     an entry that is not a branch name (empty, leading `-`, whitespace): ignored, with a warning.
 # ⚠️ In CI prefer the ENV VAR over the json key: reading the json needs python3, so if python3 is
 #    missing the key is silently lost — and "python3 missing" is one of the very cases fail-closed
 #    exists to catch. `DARNLINK_GATE_FAIL_CLOSED=1` is read by the shell and always applies.
@@ -404,6 +409,21 @@ case "$DEFAULT_BRANCH" in
     echo "darnlink-gate: default_branch=$DEFAULT_BRANCH looks like a JSON boolean, not a branch name -- ignoring it." >&2
     echo "  Quote it (\"main\") if you meant a branch; remove the key to derive it from origin." >&2
     DEFAULT_BRANCH="" ;;
+esac
+# INTEGRATION_BRANCHES: branches besides the default one whose links are judged the same way (a 404 to
+# a tracked file is PENDING). Measured: docs that link to the integration branch (`master-linux`) went
+# red on a CI build of an older commit, because only the default branch got the rung. Same reading and
+# the same entry rules as self_links_branches below; each valid entry becomes one --pending-branch.
+PENDING_ARGS=()
+_ib=()
+while IFS= read -r -d '' _x; do _ib+=("$_x"); done < <(read_cfg_str_list integration_branches)
+case "${_ib[0]:-absent}" in
+  other) echo "darnlink-gate: integration_branches is not a list of strings — ignoring it." >&2 ;;
+  list)
+    for b in "${_ib[@]:1}"; do
+      if [[ -n "$b" && "$b" != -* && "$b" != *[[:space:]]* ]]; then PENDING_ARGS+=(--pending-branch "$b")
+      else echo "darnlink-gate: integration_branches entry '$b' is not a branch name — ignoring it." >&2; fi
+    done ;;
 esac
 # Feature 017 (opt-in, needs `web`): also watch the destinations a mermaid diagram carries in
 # its `click` directives. ABSENT MEANS OFF, per repository: a fleet of fail-closed gates has to
@@ -1027,6 +1047,7 @@ if [ "$SCOPE" != "staged" ]; then
       # it would look like an answer. Absent means the rung falls back to deriving it, and says so
       # on stderr if it cannot.
       [ -n "$DEFAULT_BRANCH" ] && WEB_ARGS+=(--default-branch "$DEFAULT_BRANCH")
+      WEB_ARGS+=(${PENDING_ARGS[@]+"${PENDING_ARGS[@]}"})   # +: an empty array under set -u (bash < 4.4)
       run web-check . --online "${WEB_ARGS[@]}"; rc=$?
       set -e
       # Exit 1 CAN be a usage error — feature 016 makes it reachable from CONFIGURATION: own_web_max

@@ -450,6 +450,86 @@ def test_what_is_not_pending_stays_broken(tmp_path, own_slugs, url):
     assert [f.kind for f in findings if f.file.name == "x.md"] == ["web_not_found"]
 
 
+# --- declared integration branches (`--pending-branch`, `OwnRepo.extra_refs`) -----------------
+# Measured: a repo whose default branch is `master` links its docs to its integration branch
+# `master-linux`. A CI build of an older commit saw links that were right in its own tree but 404 on
+# the live web (a later merge had moved the file), and went red: only the default branch got the rung.
+
+ML_FILE = f"{TS}/acme/handbook/src/branch/master-linux/docs/a.md"
+FORGE_SLUGS = frozenset({(TS, "acme/handbook")})
+
+
+def _ml_own(root, extra=frozenset({"master-linux"}), default="master"):
+    return OwnRepo(slug="", root=root, default_ref=default, forgejo_slugs=FORGE_SLUGS, extra_refs=extra)
+
+
+def _kinds_for(root, url, own):
+    _w(root / "x.md", f"[a]({url}) <!-- web-uuid: {UUID} -->\n")
+    findings, _ = check_web_links_online(root, None, _fetcher({}), forgejo=SERVER,
+                                         forgejo_token="fj", own=own)
+    return [f for f in findings if f.file.name == "x.md"]
+
+
+def test_a_404_on_a_declared_integration_branch_to_a_tracked_file_is_pending(tmp_path):
+    root = _repo_with_tracked_file(tmp_path)
+    (f,) = _kinds_for(root, ML_FILE, _ml_own(root))
+    assert f.kind == "web_unverifiable"
+    assert "TRACKED FILE in this working tree" in f.detail and "pending" in f.detail
+    # The message must not claim it is the default branch: it is not.
+    assert "integration branch `master-linux`" in f.detail and "default branch" not in f.detail
+
+
+def test_without_the_declaration_the_integration_branch_stays_broken(tmp_path):
+    root = _repo_with_tracked_file(tmp_path)
+    assert [f.kind for f in _kinds_for(root, ML_FILE, _ml_own(root, extra=frozenset()))] == ["web_not_found"]
+
+
+def test_a_declared_branch_alone_is_enough_when_the_default_is_unknown(tmp_path):
+    root = _repo_with_tracked_file(tmp_path)
+    assert [f.kind for f in _kinds_for(root, ML_FILE, _ml_own(root, default=""))] == ["web_unverifiable"]
+
+
+@pytest.mark.parametrize("url, declared", [
+    (f"{TS}/acme/handbook/src/commit/{'d' * 40}/docs/a.md", "d" * 40),
+    (f"{TS}/acme/handbook/src/tag/master-linux/docs/a.md", "master-linux"),
+    (f"{TS}/acme/handbook/src/branch/{'d' * 40}/docs/a.md", "d" * 40),   # SHA-looking: immutable
+])
+def test_an_immutable_ref_is_never_pending_even_if_declared(tmp_path, url, declared):
+    root = _repo_with_tracked_file(tmp_path)
+    own = _ml_own(root, extra=frozenset({"master-linux", declared}))
+    assert [f.kind for f in _kinds_for(root, url, own)] == ["web_not_found"]
+
+
+def test_an_untracked_or_missing_file_on_a_declared_branch_stays_broken(tmp_path):
+    root = _repo_with_tracked_file(tmp_path)
+    _w(root / "docs" / "untracked.md", "# never added\n")
+    for path in ("docs/untracked.md", "docs/missing.md"):
+        url = f"{TS}/acme/handbook/src/branch/master-linux/{path}"
+        assert [f.kind for f in _kinds_for(root, url, _ml_own(root))] == ["web_not_found"], path
+
+
+def test_own_repo_takes_the_pending_branches_stripped_and_drops_empty_ones(tmp_path):
+    root = _repo_with_tracked_file(tmp_path)
+    _git(root, "remote", "add", "origin", "https://forge.example.test/acme/handbook.git")
+    own = _own_repo(root, "master", SERVER, pending_branches=[" master-linux ", "", "  ", "next"])
+    assert own is not None and own.extra_refs == {"master-linux", "next"}
+    assert _own_repo(root, "master", SERVER).extra_refs == frozenset()
+
+
+def test_pending_branch_end_to_end_through_the_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FORGEJO_TOKEN", "fj")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    root = _repo_with_tracked_file(tmp_path)
+    _git(root, "remote", "add", "origin", "https://forge.example.test/acme/handbook.git")
+    _w(root / "x.md", f"[a]({ML_FILE}) <!-- web-uuid: {UUID} -->\n")
+    args = [str(root), "--online", "--forgejo", f"{TS},{LAN}", "--default-branch", "master", "--json"]
+    assert _run_web_check_cli(args, fetcher=_fetcher({})) == 4
+    capsys.readouterr()
+    assert _run_web_check_cli(args + ["--pending-branch", "master-linux"], fetcher=_fetcher({})) == 0
+    captured = capsys.readouterr()
+    assert "web_unverifiable" in captured.out and "INERT" not in captured.err
+
+
 # --- a link to a FOLDER is judged by its README.md, as locally ---------------------------------
 # Forgejo's raw API answers 404 for a path that is a directory. Locally a folder link is anchored to
 # its README.md (feature 011); the same link written as a URL must not read as missing.
