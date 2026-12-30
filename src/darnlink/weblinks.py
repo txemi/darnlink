@@ -1546,12 +1546,17 @@ def _repo_link_kind(segments: List[str]) -> Tuple[str, Optional[str], Optional[s
     return "other", None, None
 
 
+#: `scheme://[userinfo@]host.` -> the host without its trailing (fully-qualified) dot.
+_HOST_TRAILING_DOT_RE = re.compile(r"^([A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#]*@)?[^/?#:@\[\]]*[^/?#:@.\[\]])\.(?=[:/?#]|$)")
+
+
 def _link_parts(url: str, forgejo: Sequence[ForgejoServer], repo: str) -> Optional[dict]:
     """The parsed parts of a link `url` naming `repo` (`owner/repo`, case-insensitive, ASCII only) on
     a declared server, or None. Read leniently, because a missed link is the costly mistake: a raw
     non-ASCII path, a space (a `<…>` destination), userinfo (also with two `@`), repeated slashes
-    and a `.git` suffix on the repository segment, with or without a path after it."""
-    url = url.strip()
+    and a `.git` suffix on the repository segment, with or without a path after it, and a
+    fully-qualified host with its trailing dot (`https://host./o/r`)."""
+    url = _HOST_TRAILING_DOT_RE.sub(r"\1", url.strip(), count=1)
     wanted = repo.lower()
     for _server, below in _forgejo_paths(url, forgejo, lenient=True):
         path = re.sub(r"/{2,}", "/", below)  # `host//o/r` names the same page as `host/o/r`
@@ -1653,7 +1658,8 @@ def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.P
     `<declared host>:<owner>/<repo>`, followed by a boundary, WHATEVER precedes the host (a scheme,
     `//`, any userinfo and `@`, or nothing at all). So no userinfo, however long or odd (spaces,
     `/`, quotes, `${{ … }}`, `$(…)`), can hide a mention. The host must not continue a longer name
-    (`x.host`, `myhost`). Repeated slashes are accepted; `_`, `*` and `~` right after the
+    (`x.host`, `myhost`), but any other character may precede it (`X=host`, `${U:-host}`), and a
+    fully-qualified trailing dot may follow it (`host./o/r`). Repeated slashes are accepted; `_`, `*` and `~` right after the
     repository name are delimiters (emphasis), so `o/r_x` is not `o/r`. The only lookbehind is one
     character and every repetition is bounded or anchored on a literal, so a line costs linear
     time. `scheme_marker` finds `scheme://`, used only to name the scheme of what `net` found."""
@@ -1666,7 +1672,7 @@ def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.P
            if prefixes else "")
     end = r"(?:\.git)?(?![A-Za-z0-9-]|\.[A-Za-z0-9_-]|[_*~]+[A-Za-z0-9])"
     rest = r"(?P<rest>/[^\s<>\"'`()\[\]{}|\\^]{0,4096})?"
-    net = (r"(?<![A-Za-z0-9.-])(?P<host>" + host_alt + r")"
+    net = (r"(?<![A-Za-z0-9.])(?P<host>" + host_alt + r")\.?"
            r"(?:(?::(?P<port>\d{1,5}))?" + pre + r"/+|(?P<scp>:)/*)"
            "(?P<owner>" + re.escape(owner) + ")/+(?P<repo>" + re.escape(name) + ")" + end + rest)
     marker = r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,15})://"
@@ -1693,33 +1699,45 @@ def _mention_parts(m: "re.Match", scheme: Optional[str], had_userinfo: bool) -> 
             "had_query": bool(question), "had_fragment": bool(hash_mark), "key": key}
 
 
+#: What can be part of a userinfo run read backwards from the `@` before a host: anything but
+#: whitespace, `/` and the characters that delimit a URL in text.
+_USERINFO_STOP = frozenset(" \t\r\n\f\v/<>\"'`")
+
+
 def _text_mentions(text: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, int, dict]]:
-    """`(start, end, parts)` of every `net` match in `text`. The scheme is the one written right
-    before the host (`scheme://host`), or before the userinfo when an `@` comes directly before the
-    host (`scheme://…@host`, taken from the nearest `scheme://` after the previous mention);
-    `ssh` for an scp-like form without one; `https` otherwise. A mention starts at its scheme when
-    one is found, at its host otherwise. Markers are found once per text
-    and looked up by bisection, so this stays linear."""
+    """`(start, end, parts)` of every `net` match in `text`. Scheme and start come only from text
+    CONTIGUOUS with the host: `scheme://` right before it, or `scheme://userinfo@` / `userinfo@`
+    right before it, where the userinfo run is read backwards from the `@` up to whitespace, `/`, a
+    quote or the previous mention. Never from an earlier URL on the line. The scheme is `ssh` for an
+    scp-like form without one, `https` otherwise. `parts["host_at"]` is the host's offset. Markers
+    are found once per text and looked up by bisection, and each backward run stops at the previous
+    mention, so this stays linear."""
     net, marker = res
-    starts: List[int] = []
     ends: List[int] = []
-    schemes: List[str] = []
+    schemes: List[Tuple[int, str]] = []
     for mk in marker.finditer(text):
-        starts.append(mk.start())
         ends.append(mk.end())
-        schemes.append(mk.group(1).lower())
+        schemes.append((mk.start(), mk.group(1).lower()))
     out = []
     prev_end = 0
     for m in net.finditer(text):
         host_at = m.start("host")
         had_userinfo = host_at > 0 and text[host_at - 1] == "@"
-        scheme, start = None, m.start()
-        i = bisect.bisect_right(ends, host_at) - 1
-        if i >= 0 and starts[i] >= prev_end and (ends[i] == host_at or had_userinfo):
-            scheme, start = schemes[i], starts[i]  # the mention starts at its scheme
+        contiguous = host_at  # where the scheme marker would have to end
+        if had_userinfo:
+            u = host_at - 1
+            while u > prev_end and text[u - 1] not in _USERINFO_STOP:
+                u -= 1
+            contiguous = u
+        scheme, start = None, contiguous
+        i = bisect.bisect_right(ends, contiguous) - 1
+        if i >= 0 and ends[i] == contiguous and schemes[i][0] >= prev_end:
+            start, scheme = schemes[i]  # the mention starts at its scheme
         if scheme is None:
             scheme = "ssh" if m.group("scp") else "https"
-        out.append((start, m.end(), _mention_parts(m, scheme, had_userinfo)))
+        parts = _mention_parts(m, scheme, had_userinfo)
+        parts["host_at"] = host_at
+        out.append((start, m.end(), parts))
         prev_end = m.end()
     return out
 
@@ -1732,6 +1750,7 @@ def _line_mentions(line: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, di
     if _DECODE_TOKEN_RE.search(line):
         decoded, origin = _decode_line(line)
         for start, end, parts in _text_mentions(decoded, res):
+            parts["host_at"] = origin[parts["host_at"]]
             hits.append((origin[start], 0, origin[end - 1] + 1, parts))
     for start, end, parts in _text_mentions(line, res):
         hits.append((start, 1, end, parts))
@@ -1885,7 +1904,7 @@ def find_links_to_repo(
             end = line_starts[number] - 1 if number < len(line_starts) else len(content)
             text = content[line_start:end]
             for column, parts in _line_mentions(text, res):
-                if _in_spans(line_start + column, blocks):
+                if _in_spans(line_start + parts["host_at"], blocks):  # judged by its host
                     continue
                 seen = listed.get(number)
                 if seen is not None and seen[parts["key"]] > 0:

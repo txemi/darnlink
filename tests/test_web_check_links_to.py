@@ -600,3 +600,40 @@ def test_long_runs_before_the_host_stay_linear(tmp_path, capsys):
     out = _scan(tmp_path, capsys)
     assert time.perf_counter() - t0 < 2.0
     assert len(out["unparsed_mentions"]) == 4001
+
+
+# --- Round 7: residual edge cases ---
+
+def test_scheme_and_column_come_only_from_text_next_to_the_host(tmp_path, capsys):
+    line = f"see http://docs.test/a then git@{H}:acme/handbook and https://x@{H}/acme/handbook/pulls/2"
+    _w(tmp_path / "a.txt", line + "\n")
+    m = _scan(tmp_path, capsys)["unparsed_mentions"]
+    assert [(x["column"], x["url"]) for x in m] == [
+        (line.index("git@") + 1, f"ssh://{H}/acme/handbook"),
+        (line.index("https://x@") + 1, f"https://{H}/acme/handbook/pulls/2")]
+
+
+def test_ignore_block_judges_a_mention_by_its_host(tmp_path, capsys):
+    _w(tmp_path / "a.md", f"<!-- keep-start -->see http://docs.test/a<!-- keep-end --> then git@{H}:acme/handbook\n")
+    m = _scan(tmp_path, capsys, "--ignore-block", "keep")["unparsed_mentions"]
+    assert [x["url"] for x in m] == [f"ssh://{H}/acme/handbook"]
+
+
+def test_trailing_dot_after_the_host(tmp_path, capsys):
+    _w(tmp_path / "a.md", f"[x](https://{H}./acme/handbook/pulls/3)\n")
+    _w(tmp_path / "b.txt", f"https://{H}./acme/handbook/issues/4\n")
+    out = _scan(tmp_path, capsys)
+    assert [x["url"] for x in out["links"]] == [f"https://{H}/acme/handbook/pulls/3"]
+    assert [x["url"] for x in out["unparsed_mentions"]] == [f"https://{H}/acme/handbook/issues/4"]
+
+
+@pytest.mark.parametrize("before", ["${URL:-", "X=", "a:", "(", "{", "'", '"', "-"])
+def test_punctuation_before_a_bare_host_is_accepted(tmp_path, capsys, before):
+    _w(tmp_path / "a.sh", f"{before}{H}/acme/handbook\n")
+    assert [x["url"] for x in _scan(tmp_path, capsys)["unparsed_mentions"]] == [f"https://{H}/acme/handbook"]
+
+
+@pytest.mark.parametrize("before", ["my", "x.", "0"])
+def test_a_longer_host_name_is_still_rejected(tmp_path, capsys, before):
+    _w(tmp_path / "a.sh", f"{before}{H}/acme/handbook\n")
+    assert _scan(tmp_path, capsys)["unparsed_mentions"] == []

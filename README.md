@@ -245,7 +245,8 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
   `__pycache__`, `_build`, `.tox`, `dist`, `build`); directories matching `--exclude`; `--ignore-block` regions;
   symlinks, to a file or to a directory, whose target is outside the scanned root (named in `out_of_root_links`)
   and broken symlinks; non-UTF-8
-  files whose bytes carry no declared host.
+  files whose bytes carry no declared host. Not handled either: a declared host given as an IPv6 literal (`[::1]`), and a URL whose
+  host is split across lines by a line continuation (a trailing `\`).
 
 - **`kind`**: `file` (`src/`, `raw/`, `media/`, `blob/` or `tree/` at a ref), `pull`, `commit`, `issue`, or `other`
   (the bare repository or its clone URL, `compare`, `wiki`, `releases`, a list such as `pulls`). `file` carries
