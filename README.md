@@ -156,7 +156,7 @@ Subcommands, each with its own `--help`:
 |---|---|
 | `darnlink check [path]` | The gate: both axes in one report-only run. Exit `0` clean, `2` integrity (a broken robust link or invalid YAML frontmatter), `3` strict (a plain link that could be anchored and is not). Takes `--exclude`, `--ignore-block`, `--only`, `--only-from`, `--json`. |
 | `darnlink yaml-refs [root]` | *(experimental)* Checks typed `{uuid, link}` references in YAML data; `--write` fills a missing `uuid` from the target. See below. |
-| `darnlink web-check [path]` | *(experimental, opt-in)* Lists the links to other repositories; `--online` verifies and anchors them over the network (`--write`; `--forgejo URL` for a self-hosted Forgejo; `--default-branch`). `--own OWNER` / `--own-from-origin` make "my own destination has no `uuid`" a failure (exit `4`, budget `--own-max N`), and `--own-verifiable` also "my own destination could not be read"; `--include-mermaid` also reads a diagram's `click` destinations. |
+| `darnlink web-check [path]` | *(experimental, opt-in)* Lists the links to other repositories; `--online` verifies and anchors them over the network (`--write`; `--forgejo URL` for a self-hosted Forgejo; `--default-branch`). `--own OWNER` / `--own-from-origin` make "my own destination has no `uuid`" a failure (exit `4`, budget `--own-max N`), and `--own-verifiable` also "my own destination could not be read"; `--include-mermaid` also reads a diagram's `click` destinations. `--links-to OWNER/REPO` lists, offline and as JSON, the links to one repository on the `--forgejo` servers (see below). |
 | `darnlink self-links [path]` | Rewrites absolute web links that point at **this** repository (`https://<forge>/owner/repo/src/branch/<b>/<path>`, the `self_web_link` axis of `check`) into relative links. Dry-run by default; `--write` applies it. See below. |
 | `darnlink gate-config [path]` | Checks a `darnlink-gate.json` against its published schema and warns about each problem; never writes. Exit `0` even with problems, unless `--strict`. |
 
@@ -182,6 +182,44 @@ then opens the source view, or the forge is set up to render it); a `raw/` link 
 skipped (`raw-fragment`), because an iframe-rendered page does not get the fragment. A
 `<!-- web-uuid: X -->` comment right after a rewritten link becomes `<!-- uuid: X -->`. `--json` prints the list.
 It never touches the network.
+
+### List the links to one repository (`darnlink web-check --links-to`)
+
+Before a repository is moved, renamed or archived, you want to know which links in your tree point at it.
+`--links-to` lists them, with the same link reading, excludes and `--ignore-block` regions as `web-check`
+(plus Markdown reference definitions, `[id]: url`), on the servers you declare with `--forgejo`:
+
+```bash
+darnlink web-check . --links-to owner/repo --forgejo https://forge.example.org
+```
+
+It prints one JSON object and exits `0`, even when the list is empty (`1` on a usage error):
+
+```json
+{
+  "repo": "owner/repo",
+  "hosts": ["https://forge.example.org"],
+  "links": [
+    {"file": "docs/a.md", "line": 3, "url": "https://forge.example.org/owner/repo/src/branch/main/docs/b.md",
+     "kind": "file", "ref": "main", "path": "docs/b.md"},
+    {"file": "docs/a.md", "line": 7, "url": "https://forge.example.org/owner/repo/pulls/12", "kind": "pull"}
+  ],
+  "out_of_root_links": []
+}
+```
+
+- **`kind`**: `file` (`src/`, `raw/`, `media/`, `blob/` or `tree/` at a ref), `pull`, `commit`, `issue`, or `other`
+  (the bare repository or its clone URL, `compare`, `wiki`, `releases`, a list such as `pulls`). `file` carries
+  `ref` and, unless it is the repository root, `path` (percent-decoded); `commit` carries its id as `ref`. A ref is
+  the one URL segment it occupies: a branch whose name holds `/` reads the rest of its name as part of the path.
+- **Matching**: owner and repo are compared case-insensitively (ASCII only), under every declared name of each
+  server, `match-only:` names included; scheme and port are part of a name, as everywhere in `web-check`. A link to
+  the same `owner/repo` on github.com or on an undeclared host is not listed. Links in files that carry
+  `<!-- darnlink-ignore-links -->` are listed: the file still carries them. `--include-mermaid` adds a diagram's
+  `click` destinations.
+- **Offline**: it never touches the network, so it refuses `--online`, and every flag that only means something
+  online (`--write`, `--own…`, `--default-branch`), with exit `1`.
+- `links` is sorted by file, then line; `file` is relative to the scanned root.
 
 ### Experimental: references in YAML files (`darnlink yaml-refs`)
 

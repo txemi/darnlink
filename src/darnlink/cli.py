@@ -505,6 +505,9 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     `--online` knowingly trades P-IV (network) and is why it is opt-in. Auth: sends $GITHUB_TOKEN when
     set (private repos); a private repo with no token is reported `web_unverifiable`, never a crash.
 
+    `--links-to OWNER/REPO` is a separate, offline mode: it lists the web links to that repository on
+    the `--forgejo` servers, classified, as JSON (`_run_links_to`), and is refused with `--online`.
+
     Exit: 0 clean/applied · 4 integrity (web_mismatch or web_not_found) · 3 anchors pending in dry-run ·
     1 usage. `web_unverifiable` is reported (never silent — Constitution II) but does not fail the exit,
     except that `--own-verifiable` (feature 021) makes an OWNED destination that could not be read a
@@ -567,6 +570,15 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "cannot see, a network failure — FAILS (exit 4) instead of being "
                              "reported unverifiable: for your own repository that is provisioning, "
                              "not an external limit. Off by default; needs an owner set")
+    parser.add_argument("--links-to", metavar="OWNER/REPO", default=None,
+                        help="list every web link in the tree to OWNER/REPO on a --forgejo server "
+                             "(owner and repo compared case-insensitively), as JSON on stdout: "
+                             "{repo, hosts, links: [{file, line, url, kind, ref?, path?}], "
+                             "out_of_root_links}, sorted by file then line. kind is file, pull, "
+                             "commit, issue or other; ref and path are given when the URL states "
+                             "them. Never touches the network: needs at least one --forgejo and "
+                             "cannot be combined with --online. Exit 0 when the list was made, even "
+                             "if empty; 1 on a usage error")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
@@ -574,6 +586,8 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     if not root.is_dir():
         print(f"error: not a directory: {root}", file=sys.stderr)
         return 1
+    if args.links_to is not None:
+        return _run_links_to(root, args)
     if args.write and not args.online:
         print("error: --write requires --online (there is nothing to anchor without fetching)", file=sys.stderr)
         return 1
@@ -585,7 +599,8 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
               "is decided on a fetched destination)", file=sys.stderr)
         return 1
     if args.forgejo and not args.online:
-        print("error: --forgejo requires --online (it only changes what is fetched)", file=sys.stderr)
+        print("error: --forgejo requires --online or --links-to (otherwise it changes nothing offline)",
+              file=sys.stderr)
         return 1
     from .weblinks import parse_forgejo_servers
     try:
@@ -823,6 +838,68 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
 
 
     return code
+
+
+def _run_links_to(root: Path, args) -> int:
+    """`web-check --links-to OWNER/REPO`: the web links in the tree to one repository, as JSON.
+
+    Offline by construction: it never builds a fetcher, so a run with `--online` is refused rather
+    than half-honoured, and so is every flag that only means something online. Exit 0 when the list
+    was made (an empty one included), 1 on a usage error."""
+    import re as _re
+    from .weblinks import find_links_to_repo, parse_forgejo_servers
+
+    online_only = [flag for flag, on in (("--online", args.online), ("--write", args.write),
+                                         ("--own", bool(args.own)),
+                                         ("--own-from-origin", args.own_from_origin),
+                                         ("--own-max", args.own_max is not None),
+                                         ("--own-verifiable", args.own_verifiable),
+                                         ("--default-branch", args.default_branch is not None)) if on]
+    if online_only:
+        print(f"error: --links-to never touches the network and cannot be combined with "
+              f"{', '.join(online_only)}", file=sys.stderr)
+        return 1
+    repo = args.links_to.strip()
+    if not _re.fullmatch(r"[^/\s]+/[^/\s]+", repo) or not repo.isascii():
+        print("error: --links-to must be ASCII OWNER/REPO", file=sys.stderr)
+        return 1
+    if not args.forgejo:
+        print("error: --links-to needs --forgejo (the servers OWNER/REPO lives on)", file=sys.stderr)
+        return 1
+    try:
+        forgejo = parse_forgejo_servers(args.forgejo)
+    except ValueError as e:
+        print(f"error: --forgejo: {e}", file=sys.stderr)
+        return 1
+    excludes = set(DEFAULT_EXCLUDES) | set(args.exclude)
+    out_of_root: List[Path] = []
+    links = find_links_to_repo(root, forgejo, repo, tuple(args.ignore_block), excludes,
+                               include_mermaid=args.include_mermaid, out_of_root=out_of_root)
+
+    def rel(p: Path) -> str:
+        try:
+            return p.relative_to(root).as_posix()
+        except ValueError:
+            return str(p)
+
+    rows = []
+    for link in links:
+        row = {"file": rel(link.file), "line": link.line, "url": link.url, "kind": link.kind}
+        if link.ref is not None:
+            row["ref"] = link.ref
+        if link.path is not None:
+            row["path"] = link.path
+        rows.append((row["file"], link.line, link.start, row))
+    rows.sort(key=lambda r: r[:3])
+    print(json.dumps({
+        "repo": repo,
+        "hosts": [name for server in forgejo for name in server.all_names],
+        "links": [r[3] for r in rows],
+        # Never silent (Constitution II): a symlink out of the root was not read, so its links are
+        # not in the list.
+        "out_of_root_links": [str(p_) for p_ in out_of_root],
+    }, indent=2))
+    return 0
 
 
 def _github_owner_from_origin(root: Path) -> Optional[str]:

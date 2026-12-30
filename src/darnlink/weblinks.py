@@ -285,19 +285,20 @@ def parse_github_url(url: str, forgejo: Sequence[ForgejoServer] = ()) -> Optiona
     return _parse_forgejo_url(url, forgejo) if forgejo else None
 
 
-def _parse_forgejo_url(url: str, servers: Sequence[ForgejoServer]) -> Optional[GithubUrl]:
-    """Match `url` against the declared names. Scheme and port are part of the name: a link written
-    `http://` to a name declared `https://` is a different origin and is not recognised."""
+def _forgejo_paths(url: str, servers: Sequence[ForgejoServer]) -> List[Tuple[ForgejoServer, str]]:
+    """Every `(server, path below the declared name)` reading of `url`, MOST SPECIFIC NAME FIRST.
+    Scheme and port are part of the name: a link written `http://` to a name declared `https://` is
+    a different origin and is not recognised. The path is still percent-encoded, as in the URL."""
     if not url.isascii():
-        return None  # declared names are ASCII; a lookalike host must not casefold its way in
+        return []  # declared names are ASCII; a lookalike host must not casefold its way in
     try:
         sp = urllib.parse.urlsplit(url)
         port = sp.port
     except ValueError:
-        return None
+        return []
     scheme = sp.scheme.lower()
     if scheme not in ("http", "https") or not sp.hostname or sp.username is not None:
-        return None
+        return []
     default_port = {"http": 80, "https": 443}[scheme]
     netloc = sp.hostname.lower() if port in (None, default_port) else f"{sp.hostname.lower()}:{port}"
     origin = f"{scheme}://{netloc}"
@@ -316,8 +317,14 @@ def _parse_forgejo_url(url: str, servers: Sequence[ForgejoServer]) -> Optional[G
             prefix = base[len(origin):]
             if sp.path == prefix or sp.path.startswith(prefix + "/"):
                 candidates.append((len(prefix), server, prefix))
-    for _, server, prefix in sorted(candidates, key=lambda c: -c[0]):
-        m = _FORGEJO_FILE_RE.fullmatch(sp.path[len(prefix):])
+    return [(server, sp.path[len(prefix):])
+            for _, server, prefix in sorted(candidates, key=lambda c: -c[0])]
+
+
+def _parse_forgejo_url(url: str, servers: Sequence[ForgejoServer]) -> Optional[GithubUrl]:
+    """Match `url` against the declared names (see `_forgejo_paths`)."""
+    for server, path in _forgejo_paths(url, servers):
+        m = _FORGEJO_FILE_RE.fullmatch(path)
         if m:
             return GithubUrl(m["owner"], m["repo"], m["ref"], m["path"].rstrip("/"),
                              forge=server, ref_kind=m["kind"])
@@ -1411,6 +1418,126 @@ def find_self_web_links(
             detail = (f"{href} -> {relative}" if relative is not None
                       else f"{href} -> (target {ruta} is not in the working tree)")
             out.append(SelfWebFinding(f, line, href, ref, ruta, relative, detail, href_span, anchor_span))
+    return out
+
+
+#: The kinds `web-check --links-to` sorts a link into, in the order they are documented.
+REPO_LINK_KINDS = ("file", "pull", "commit", "issue", "other")
+
+
+@dataclass(frozen=True)
+class RepoLink:
+    """`web-check --links-to`: one web link, in the scanned tree, to the named repository."""
+    file: Path
+    line: int
+    url: str
+    kind: str                  # one of REPO_LINK_KINDS
+    ref: Optional[str] = None  # `file`: the branch, tag or commit; `commit`: the commit id
+    path: Optional[str] = None  # `file`: the repo-relative path, percent-DECODED; None = the repo root
+    start: int = 0             # offset of the link in its file; orders two links on one line
+
+
+def _repo_link_kind(segments: List[str]) -> Tuple[str, Optional[str], Optional[str]]:
+    """What follows `/<owner>/<repo>` in a forge URL -> `(kind, ref, path)`. Pure; no network.
+
+    `src|raw|media/(branch|tag|commit)/<ref>/<path>` (Forgejo), `src/<ref>/<path>` (its legacy form)
+    and `blob|tree/<ref>/<path>` (GitHub's shape) are a `file`; `pulls|pull/<n>`, `commit/<id>` and
+    `issues/<n>` are a `pull`, a `commit` and an `issue`, whatever follows them (`/files`, …).
+    Everything else (the bare repository, a list such as `pulls`, `compare`, `wiki`, `releases`,
+    `commits/…`) is `other`. A ref is the single segment the URL gives it: a branch whose name holds
+    `/` cannot be told from its path offline, so the rest of its name is read as part of the path."""
+    if not segments:
+        return "other", None, None
+    head, rest = segments[0], segments[1:]
+    q = lambda s: unquote(s) or None  # noqa: E731
+    if head in ("src", "raw", "media"):
+        if rest and rest[0] in ("branch", "tag", "commit"):
+            rest = rest[1:]
+        ref = q(rest[0]) if rest else None
+        return "file", ref, q("/".join(rest[1:]))
+    if head in ("blob", "tree"):
+        return "file", (q(rest[0]) if rest else None), q("/".join(rest[1:]))
+    if head in ("pulls", "pull") and rest and rest[0].isdigit():
+        return "pull", None, None
+    if head == "issues" and rest and rest[0].isdigit():
+        return "issue", None, None
+    if head == "commit" and rest and rest[0]:
+        return "commit", q(rest[0]), None
+    return "other", None, None
+
+
+def classify_repo_link(url: str, forgejo: Sequence[ForgejoServer], repo: str
+                       ) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
+    """`(kind, ref, path)` when `url` names `repo` (`owner/repo`, compared case-insensitively, ASCII
+    only) on one of the declared `forgejo` servers, else None. Recognised under every declared name,
+    match-only ones too, with the same host rules as the rest of `web-check`. Pure; no network."""
+    url = url.strip()
+    if _DISALLOWED_URL_CHARS_RE.search(url):
+        return None
+    wanted = repo.lower()
+    for _server, path in _forgejo_paths(url, forgejo):
+        segments = path.split("/")[1:]  # the path starts with `/`
+        while segments and not segments[-1]:
+            segments.pop()  # a trailing slash names the same page
+        if len(segments) < 2:
+            continue  # a less specific name may still read an owner and a repo here
+        owner, name = unquote(segments[0]), unquote(segments[1])
+        if len(segments) == 2 and name.lower().endswith(".git"):
+            name = name[:-4]  # the clone URL of the repository
+        # ASCII only, and `.lower()` rather than `.casefold()`: same hardening as the self-link axis
+        # (U+212A folds to `k`, which would let a lookalike owner match).
+        if not (owner.isascii() and name.isascii()):
+            return None
+        if f"{owner}/{name}".lower() != wanted:
+            return None  # the most specific reading names another repository: not this one
+        return _repo_link_kind(segments[2:])
+    return None
+
+
+def find_links_to_repo(
+    root: Path,
+    forgejo: Sequence[ForgejoServer],
+    repo: str,
+    block_markers: tuple = (),
+    excludes: Optional[set] = None,
+    include_mermaid: bool = False,
+    out_of_root: Optional[List[Path]] = None,
+) -> List[RepoLink]:
+    """`web-check --links-to`: every web link in the tree to `repo` on a declared server, sorted by
+    file, then line. Offline; never fetches.
+
+    It reads the links `web-check` reads (`find_web_links`, with `--include-mermaid` adding a
+    diagram's `click` destinations) plus Markdown reference definitions, as the self-link axis does:
+    a list meant to say what would break must not miss a `[id]: url`. Excludes, `--ignore-block`
+    regions and code spans are honoured like everywhere in `web-check`. The file-level opt-outs are
+    NOT a reason to leave a link out: a file that asks darnlink to leave its links alone still
+    carries them, and `web-check` lists them too."""
+    from .frontmatter_index import iter_markdown_files, DEFAULT_EXCLUDES
+    from .frontmatter_edit import read_text_keep_newlines
+
+    if not forgejo:
+        return []
+    if excludes is None:
+        excludes = DEFAULT_EXCLUDES
+    out: List[RepoLink] = []
+    for f in iter_markdown_files(root, excludes, out_of_root=out_of_root):
+        try:
+            content = read_text_keep_newlines(f)
+        except Exception:
+            continue
+        blocks = ignored_spans(content, block_markers)
+        candidates = [(href, start) for href, start, *_ in
+                      _self_link_candidates(content, blocks + code_spans(content))]
+        if include_mermaid:
+            candidates += [(w.href, w.start) for w in find_mermaid_web_links(content, blocks)]
+        for href, start in candidates:
+            hit = classify_repo_link(href, forgejo, repo)
+            if hit is None:
+                continue
+            kind, ref, path = hit
+            line = content.count("\n", 0, start) + 1
+            out.append(RepoLink(f, line, href.strip(), kind, ref, path, start))
+    out.sort(key=lambda r: (str(r.file), r.line, r.start))
     return out
 
 

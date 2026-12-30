@@ -6,6 +6,18 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **`web-check --links-to OWNER/REPO`: list the web links to one repository.** For a caller that needs to know,
+  before moving or archiving a repository, which links in a tree point at it. Offline: it reads the links
+  `web-check` reads (plus Markdown reference definitions; `--include-mermaid` adds a diagram's `click`
+  destinations), with the same excludes, `--ignore-block` regions and code spans, and keeps those whose target is
+  `OWNER/REPO` (case-insensitive) on a declared `--forgejo` server. It prints one JSON object
+  (`repo`, `hosts`, `links: [{file, line, url, kind, ref?, path?}]`, `out_of_root_links`), sorted by file then
+  line, where `kind` is `file`, `pull`, `commit`, `issue` or `other`. Exit 0 when the list was made, empty or not;
+  1 on a usage error, which includes `--links-to` without `--forgejo`, with `--online`, or with any flag that only
+  means something online.
+
 ## [0.46.0] — 2026-12-29
 
 ### Added
