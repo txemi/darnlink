@@ -4,6 +4,7 @@ Every host is under `example.test` (RFC 2606): nothing resolves. The mode must n
 network, and `test_never_touches_the_network` makes any attempt fail loudly.
 """
 import json
+import os
 import socket
 import urllib.request
 from pathlib import Path
@@ -233,12 +234,10 @@ def test_unreadable_and_non_utf8_files_are_listed_not_fatal(tmp_path, capsys):
 
 def test_os_error_is_listed(tmp_path, capsys, monkeypatch):
     _w(tmp_path / "a.md", "x\n")
-    import darnlink.frontmatter_edit as fe
-
     def denied(path):
         raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(fe, "read_text_keep_newlines", denied)
+    monkeypatch.setattr(wl, "_read_bytes", denied)
     out = _scan(tmp_path, capsys)
     assert out["unreadable_files"] == [{"file": "a.md", "reason": "cannot be read (Permission denied)"}]
 
@@ -265,10 +264,18 @@ def test_every_mention_is_listed_or_unparsed(tmp_path, capsys, text):
 
 
 def test_listed_links_are_not_repeated_as_mentions(tmp_path, capsys):
-    _w(tmp_path / "a.md", f"[{R}]({R}/pulls/1) and [x]({TS}/Acme/Handbook.git)\n\n[r]: {R}/issues/2\n")
+    _w(tmp_path / "a.md", f"[x]({R}/pulls/1) and [y]({TS}/Acme/Handbook.git)\n\n[r]: {R}/issues/2\n")
     out = _scan(tmp_path, capsys)
     assert len(out["links"]) == 3
     assert out["unparsed_mentions"] == []
+
+
+def test_occurrences_are_counted(tmp_path, capsys):
+    # A: the URL twice on one line, listed once -> one occurrence is unaccounted for.
+    _w(tmp_path / "a.md", f"[{R}]({R})\n")
+    out = _scan(tmp_path, capsys)
+    assert len(out["links"]) == 1
+    assert [m["line"] for m in out["unparsed_mentions"]] == [1]
 
 
 def test_mentions_respect_excludes_and_ignore_blocks_but_not_other_repos(tmp_path, capsys):
@@ -285,3 +292,114 @@ def test_mention_text_is_capped(tmp_path, capsys):
     m = _scan(tmp_path, capsys)["unparsed_mentions"]
     assert len(m) == 1 and m[0]["line"] == 1
     assert len(m[0]["text"]) <= 200 and R in m[0]["text"]
+
+
+# --- Round 3: same-line, same-URL accounting; normalised search; every file; unreadable directories ---
+
+@pytest.mark.parametrize("text", [
+    # 1: a `[` paragraphs earlier must not stretch a listed link over an autolink
+    f"Range [0, 1) applies.\n\nSee <{R}/src/branch/main/a.md>\n\n[doc]({R}/pulls/1)",
+    # 1: a URL in the link text that is not the destination
+    f"[see {R}/src/branch/main/a.md]({R}/issues/1)",
+])
+def test_a_listed_link_accounts_only_for_its_own_url(tmp_path, capsys, text):
+    _w(tmp_path / "a.md", text + "\n")
+    out = _scan(tmp_path, capsys)
+    assert [m["text"] for m in out["unparsed_mentions"] if "/src/branch/main/a.md" in m["text"]]
+
+
+@pytest.mark.parametrize("text", [
+    f"_{R}_",                                      # 2: emphasis with `_`
+    f"__{R}/pulls/1__",
+    f"*{R}* and ~~{R}/issues/2~~",
+    f"//forge.example.test/acme/handbook",          # B: protocol-relative
+    "git@forge.example.test:acme/handbook.git",    # B: scp-like SSH
+    "ssh://git@forge.example.test:2222/acme/handbook.git",
+    f"{TS}/acme/hand&#98;ook/pulls/1",              # B: an HTML entity
+    f"{TS}/acme/hand%62ook",                        # B: percent-encoding
+])
+def test_normalised_forms_are_found(tmp_path, capsys, text):
+    _w(tmp_path / "a.md", text + "\n")
+    out = _scan(tmp_path, capsys)
+    assert out["unparsed_mentions"] or out["links"], out
+
+
+def test_backslash_escaped_repo_name(tmp_path, capsys):
+    # 3: `my\_repo`, as a link and bare
+    _w(tmp_path / "a.md", f"[x]({TS}/acme/my\\_repo/pulls/1)\n\nbare {TS}/acme/my\\_repo here\n")
+    code = _run_web_check_cli([str(tmp_path), "--links-to", "acme/my_repo", "--forgejo", TS])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert [(x["line"], x["kind"]) for x in out["links"]] == [(1, "pull")]
+    assert [m["line"] for m in out["unparsed_mentions"]] == [3]
+
+
+def test_emphasis_delimiter_does_not_swallow_a_longer_name(tmp_path, capsys):
+    _w(tmp_path / "a.md", f"see {TS}/acme/handbook_two and *{TS}/acme/handbook~x*\n")
+    assert _scan(tmp_path, capsys)["unparsed_mentions"] == []
+
+
+def test_non_markdown_files_are_searched(tmp_path, capsys):
+    # C: every text file, same excludes; a mention there is always unparsed
+    _w(tmp_path / "ci" / "Jenkinsfile", f"git url: '{R}.git'\n")
+    _w(tmp_path / "conf.yaml", f"repo: {R}/src/branch/main/a.md\n")
+    _w(tmp_path / "build" / "x.txt", f"{R}\n")               # a default exclude
+    out = _scan(tmp_path, capsys)
+    assert sorted((m["file"], m["line"]) for m in out["unparsed_mentions"]) == [
+        ("ci/Jenkinsfile", 1), ("conf.yaml", 1)]
+    assert out["links"] == []
+
+
+def test_binary_files_are_listed_only_when_they_carry_the_host(tmp_path, capsys):
+    # C: a binary without the host is skipped silently; with it (ASCII or UTF-16), it is unreadable
+    (tmp_path / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\xff\xfe\x00 nothing here")
+    (tmp_path / "dump.bin").write_bytes(b"\xff\xfe\x00 FORGE.example.test/acme/handbook")
+    (tmp_path / "notes.txt").write_bytes("forge.example.test/acme/handbook".encode("utf-16"))
+    out = _scan(tmp_path, capsys)
+    assert sorted(u["file"] for u in out["unreadable_files"]) == ["dump.bin", "notes.txt"]
+
+
+def test_a_valid_utf8_text_file_is_never_hidden_by_the_binary_rule(tmp_path, capsys):
+    # C: a NUL byte or an odd extension does not make a decodable file "binary"
+    _w(tmp_path / "data.bin", f"\x00\x01 {R}/pulls/9\n")
+    out = _scan(tmp_path, capsys)
+    assert [m["file"] for m in out["unparsed_mentions"]] == ["data.bin"]
+    assert out["unreadable_files"] == []
+
+
+def test_large_file_is_unreadable_only_with_the_host(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(wl, "SCAN_MAX_BYTES", 10)
+    _w(tmp_path / "big.md", f"[x]({R}/pulls/1)\n")
+    _w(tmp_path / "big2.md", "nothing to see in this file\n")
+    out = _scan(tmp_path, capsys)
+    assert [u["file"] for u in out["unreadable_files"]] == ["big.md"]
+    assert "too large" in out["unreadable_files"][0]["reason"]
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                    reason="needs a non-root POSIX user for an unreadable directory")
+def test_unreadable_directory_is_listed(tmp_path, capsys):
+    # D
+    locked = tmp_path / "locked"
+    _w(locked / "a.md", f"[x]({R}/pulls/1)\n")
+    locked.chmod(0)
+    try:
+        out = _scan(tmp_path, capsys)
+    finally:
+        locked.chmod(0o755)
+    assert out["unreadable_files"] == [{"file": "locked", "reason": "unreadable directory"}]
+
+
+def test_walk_error_hook_is_only_on_the_links_to_path(tmp_path, monkeypatch):
+    # D: the plain walk keeps os.walk's default (no onerror)
+    import darnlink.frontmatter_index as fi
+    calls = []
+    real_walk = os.walk
+
+    def spy(top, *a, **k):
+        calls.append(k.get("onerror"))
+        return real_walk(top, *a, **k)
+
+    monkeypatch.setattr(fi.os, "walk", spy)
+    list(fi.iter_markdown_files(tmp_path))
+    assert calls == [None]

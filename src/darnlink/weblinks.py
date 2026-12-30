@@ -18,6 +18,7 @@ here. No new dependencies: `urllib` (stdlib). The fetcher is injected so tests n
 """
 from __future__ import annotations
 
+import html
 import http.client
 import json
 import os
@@ -1514,36 +1515,97 @@ class RepoLinksScan:
     """What `web-check --links-to` measured. `links` is the answer; the other two say where the
     answer may be incomplete, and a consumer must read a non-empty one as "not fully measured"."""
     links: List[RepoLink]
-    #: `(file, reason)`: a `.md` that could not be read, or is not UTF-8. Its links are unknown.
+    #: `(path, reason)`: a file or directory whose content is unknown (see `find_links_to_repo`).
     unreadable_files: List[Tuple[Path, str]]
-    #: `(file, line, text)`: a plain-text mention of the repository URL that no listed link covers
-    #: (an autolink, a bare URL, an HTML `<a href>`, a link the Markdown scanner misreads, a URL in
-    #: code, or one written with a scheme or port the declared names do not use).
+    #: `(file, line, text)`: a mention of the repository that no listed link on its line accounts for.
     unparsed_mentions: List[Tuple[Path, int, str]]
 
 
 #: How much of a line `unparsed_mentions` quotes.
 MENTION_TEXT_MAX = 200
+#: A file larger than this is not decoded: its raw bytes are only searched for a declared host.
+SCAN_MAX_BYTES = 64 * 1024 * 1024
+
+#: A CommonMark backslash escape: a backslash before ASCII punctuation.
+_BACKSLASH_ESCAPE_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
+#: Trailing characters that end a sentence or close emphasis, never part of what a URL names.
+_MENTION_TRAILER = "_*~.,;:!?"
 
 
-def _repo_mention_patterns(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.Pattern"]:
-    """The plain-text safety net of `--links-to`: `http(s)://[userinfo@]<declared host>[:port]
-    [/prefix]/<owner>/<repo>[.git]`, case-insensitive, for every declared name. Wider than what
-    `classify_repo_link` lists on purpose (any scheme, any port when the name has none), so what it
-    finds and the list does not cover is reported rather than lost."""
+def _normalise_text(text: str) -> str:
+    """The copy of a line (or of a destination) the safety net searches: backslash escapes removed,
+    HTML entities decoded, percent-encoding decoded. Lines and destinations go through the SAME
+    function, so a listed link and its mention compare equal."""
+    return unquote(html.unescape(_BACKSLASH_ESCAPE_RE.sub(r"\1", text)))
+
+
+def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.Pattern"]:
+    """The plain-text safety net of `--links-to`, for every declared host and case-insensitive:
+    `[scheme:]//[userinfo@]host[:port][/prefix]/owner/repo[.git][/rest]` (http, https, ssh, a
+    protocol-relative `//host`, anything with a scheme) and the scp-like `user@host:owner/repo`.
+    `_`, `*` and `~` right after the repository name are delimiters (emphasis), not part of it, so
+    `_https://host/o/r_` is found and `o/r_x` is not `o/r`."""
     owner, name = repo.split("/", 1)
-    tail = (re.escape(owner) + "/" + re.escape(name)
-            + r"(?:\.git)?(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])")
+    hosts = sorted({h for s in forgejo for h in s.hostnames() if h}, key=len, reverse=True)
+    prefixes = sorted({urllib.parse.urlsplit(b).path for s in forgejo for b in s.all_names} - {""},
+                      key=len, reverse=True)
+    host_alt = "|".join(re.escape(h) for h in hosts)
+    pre = "(?:" + "|".join(re.escape(p) for p in prefixes) + ")?" if prefixes else ""
+    end = r"(?:\.git)?(?![A-Za-z0-9-]|\.[A-Za-z0-9_-]|[_*~]+[A-Za-z0-9])"
+    rest = r"(?P<rest>/[^\s<>\"'`()\[\]{}|\\^]*)?"
+    target = rf"(?P<owner>{re.escape(owner)})/(?P<repo>{re.escape(name)}){end}{rest}"
+    return [
+        re.compile(rf"(?<![A-Za-z0-9+.-])(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[^\s/@<>\"'`]*@)?"
+                   rf"(?P<host>{host_alt})(?::\d+)?{pre}/{target}", re.IGNORECASE),
+        re.compile(rf"(?<![A-Za-z0-9.-])[A-Za-z0-9._-]+@(?P<host>{host_alt}):/?{target}", re.IGNORECASE),
+    ]
+
+
+def _mention_key(m: "re.Match") -> Tuple[str, str, str, str]:
+    """A mention, normalised for comparison: host without scheme, port or userinfo; owner; repo
+    without `.git`; and the rest of the path without query, fragment, trailing slash or trailing
+    punctuation. All lowercased."""
+    rest = re.split(r"[?#]", m["rest"] or "", maxsplit=1)[0].rstrip(_MENTION_TRAILER).rstrip("/")
+    return (m["host"].lower(), m["owner"].lower(), m["repo"].lower(), rest.lower())
+
+
+def _mentions(text: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, Tuple[str, str, str, str]]]:
+    """`(column, key)` of every mention in an already normalised text, left to right."""
     out = []
-    for server in forgejo:
-        for base in server.all_names:
-            rest = base.split("://", 1)[1]
-            netloc, _, prefix = rest.partition("/")
-            host = re.escape(netloc) + ("" if ":" in netloc else r"(?::\d+)?")
-            pre = re.escape("/" + prefix) if prefix else ""
-            out.append(re.compile(r"https?://(?:[^\s/@<>\"'()\[\]]*@)?" + host + pre + "/" + tail,
-                                  re.IGNORECASE))
-    return out
+    for rx in res:
+        out += [(m.start(), _mention_key(m)) for m in rx.finditer(text)]
+    return sorted(out)
+
+
+def _quote_line(line: str, column: int) -> str:
+    text = line.rstrip("\r")
+    if len(text) > MENTION_TEXT_MAX:
+        begin = max(0, min(column - 40, len(text) - MENTION_TEXT_MAX))
+        text = text[begin:begin + MENTION_TEXT_MAX]
+    return text.strip()
+
+
+def _read_bytes(path: Path) -> bytes:
+    """Seam for tests: the one place the links-to scan reads a file."""
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def _host_in_bytes(path: Path, hosts: Sequence[str]) -> bool:
+    """Whether a file's raw bytes carry a declared host in ASCII/UTF-8 or UTF-16, case-insensitive.
+    Streamed, so a large binary is never held in memory."""
+    needles = [n for h in hosts for n in (h.encode("ascii"), h.encode("utf-16-le"), h.encode("utf-16-be"))]
+    keep = max(len(n) for n in needles) - 1
+    tail = b""
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                return False
+            window = (tail + chunk).lower()
+            if any(n in window for n in needles):
+                return True
+            tail = window[-keep:] if keep else b""
 
 
 def find_links_to_repo(
@@ -1555,75 +1617,91 @@ def find_links_to_repo(
     include_mermaid: bool = False,
     out_of_root: Optional[List[Path]] = None,
 ) -> RepoLinksScan:
-    """`web-check --links-to`: every web link in the tree to `repo` on a declared server, sorted by
-    file, then line, plus what may be missing from that list. Offline; never fetches.
+    """`web-check --links-to`: every web link in the tree to `repo` on a declared server, plus what
+    may be missing from that list. Offline; never fetches.
 
-    It reads the links `web-check` reads (`find_web_links`, with `--include-mermaid` adding a
-    diagram's `click` destinations) plus Markdown reference definitions, wherever a line starts
-    with one: a list meant to say what would break must not miss a `[id]: url`. Excludes,
-    `--ignore-block` regions and code spans are honoured like everywhere in `web-check`. The
-    file-level opt-outs are NOT a reason to leave a link out: a file that asks darnlink to leave its
-    links alone still carries them, and `web-check` lists them too.
+    **Links** come from `.md` files only: the links `web-check` reads (`find_web_links`, with
+    `--include-mermaid` adding a diagram's `click` destinations) plus Markdown reference
+    definitions wherever a line starts with one, outside `--ignore-block` regions and code spans.
+    A destination is read after removing backslash escapes and decoding HTML entities, as
+    CommonMark does. The file-level opt-outs are NOT a reason to leave a link out.
 
-    The Markdown scanner does not see every way a URL can sit in a file (autolinks, bare URLs, HTML,
-    nested brackets, stray backticks), so the same files are also searched as plain text
-    (`_repo_mention_patterns`), skipping only `--ignore-block` regions: a mention that no listed link
-    covers goes to `unparsed_mentions`. A file that cannot be read goes to `unreadable_files`."""
+    **The safety net** searches EVERY file the walk sees (same excludes), as text, line by line on a
+    normalised copy (`_normalise_text`), for every mention of the repository on a declared host
+    (`_repo_mention_res`), skipping only `--ignore-block` regions. A mention counts as accounted for
+    only when a listed link on the SAME line has the same normalised URL, occurrence for occurrence;
+    every other one, and every mention in a non-`.md` file, goes to `unparsed_mentions`.
+
+    **Unreadable**: a file that cannot be opened, a directory the walk cannot list, and a file that
+    is not UTF-8 (or is over `SCAN_MAX_BYTES`) when its raw bytes carry a declared host. A
+    non-UTF-8 file without one cannot mention the repository in any encoding this checks (ASCII,
+    UTF-8, UTF-16), so it is skipped silently: binaries do not flood the list."""
     from .frontmatter_index import iter_markdown_files, DEFAULT_EXCLUDES
-    from .frontmatter_edit import read_text_keep_newlines
 
     scan = RepoLinksScan([], [], [])
     if not forgejo:
         return scan
     if excludes is None:
         excludes = DEFAULT_EXCLUDES
-    patterns = _repo_mention_patterns(forgejo, repo)
-    for f in iter_markdown_files(root, excludes, out_of_root=out_of_root):
+    res = _repo_mention_res(forgejo, repo)
+    hosts = sorted({h for s in forgejo for h in s.hostnames() if h})
+
+    def walk_error(e: OSError) -> None:
+        scan.unreadable_files.append((Path(e.filename) if e.filename else root, "unreadable directory"))
+
+    for f in iter_markdown_files(root, excludes, out_of_root=out_of_root, all_files=True,
+                                 onerror=walk_error):
         try:
-            content = read_text_keep_newlines(f)
-        except UnicodeDecodeError as e:
-            scan.unreadable_files.append((f, f"not UTF-8 (byte {e.start})"))
-            continue
+            size = f.stat().st_size
+            if size > SCAN_MAX_BYTES:
+                if _host_in_bytes(f, hosts):
+                    scan.unreadable_files.append((f, f"too large to scan ({size} bytes)"))
+                continue
+            raw = _read_bytes(f)
         except OSError as e:
             scan.unreadable_files.append((f, f"cannot be read ({e.strerror or type(e).__name__})"))
             continue
+        try:
+            content = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as e:
+            if _host_in_bytes(f, hosts):
+                scan.unreadable_files.append((f, f"not UTF-8 (byte {e.start})"))
+            continue
         blocks = ignored_spans(content, block_markers)
-        candidates = []  # (href, link start, href span)
-        for href, start, span, *_ in _self_link_candidates(content, blocks + code_spans(content),
-                                                           paragraph_rule=False):
-            candidates.append((href, start, span))
-        if include_mermaid:
-            candidates += [(w.href, w.start, (w.start, w.start + len(w.href)))
-                           for w in find_mermaid_web_links(content, blocks)]
-        covered: List[Tuple[int, int]] = []
-        for href, start, span in candidates:
-            hit = classify_repo_link(href, forgejo, repo)
-            if hit is None:
-                continue
-            kind, ref, path = hit
-            line = content.count("\n", 0, start) + 1
-            scan.links.append(RepoLink(f, line, href.strip(), kind, ref, path, start))
-            if span is None:
-                at = content.find(href, start)
-                span = (at, at + len(href)) if at >= 0 else (start, start)
-            # From the start of the link to the end of its destination: a URL written as the link's
-            # own text (`[https://…](https://…)`) is part of the same link, not another mention.
-            covered.append((min(start, span[0]), span[1]))
-        seen = set()
-        for pattern in patterns:
-            for m in pattern.finditer(content):
-                at = m.start()
-                if at in seen or _in_spans(at, blocks) or any(a <= at < b for a, b in covered):
+        listed: Dict[int, List[Tuple[str, str, str, str]]] = {}
+        if f.suffix.lower() == ".md":
+            candidates = []  # (href, offset of the href in the file)
+            for href, start, span, *_ in _self_link_candidates(content, blocks + code_spans(content),
+                                                               paragraph_rule=False):
+                at = span[0] if span else content.find(href, start)
+                candidates.append((href, at if at >= 0 else start))
+            if include_mermaid:
+                candidates += [(w.href, w.start) for w in find_mermaid_web_links(content, blocks)]
+            for href, at in candidates:
+                hit = classify_repo_link(_BACKSLASH_ESCAPE_RE.sub(r"\1", html.unescape(href)), forgejo, repo)
+                if hit is None:
                     continue
-                seen.add(at)
-                line_start = content.rfind("\n", 0, at) + 1
-                line_end = content.find("\n", at)
-                text = content[line_start:line_end if line_end >= 0 else len(content)].rstrip("\r")
-                col = at - line_start
-                if len(text) > MENTION_TEXT_MAX:
-                    begin = max(0, min(col - 40, len(text) - MENTION_TEXT_MAX))
-                    text = text[begin:begin + MENTION_TEXT_MAX]
-                scan.unparsed_mentions.append((f, content.count("\n", 0, at) + 1, text.strip()))
+                kind, ref, path = hit
+                line = content.count("\n", 0, at) + 1
+                scan.links.append(RepoLink(f, line, href.strip(), kind, ref, path, at))
+                keys = _mentions(_normalise_text(href.strip()), res)
+                if keys:
+                    listed.setdefault(line, []).append(keys[0][1])
+        offset = 0
+        for number, line in enumerate(content.split("\n"), start=1):
+            line_start, offset = offset, offset + len(line) + 1
+            normalised = _normalise_text(line)
+            found = _mentions(normalised, res)
+            if not found:
+                continue
+            spare = list(listed.get(number, []))
+            for column, key in found:
+                if _in_spans(line_start + min(column, len(line)), blocks):
+                    continue
+                if key in spare:
+                    spare.remove(key)  # one listed link accounts for one occurrence
+                    continue
+                scan.unparsed_mentions.append((f, number, _quote_line(normalised, column)))
     scan.links.sort(key=lambda r: (str(r.file), r.line, r.start))
     scan.unparsed_mentions.sort(key=lambda m: (str(m[0]), m[1]))
     scan.unreadable_files.sort(key=lambda u: str(u[0]))

@@ -571,19 +571,26 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "reported unverifiable: for your own repository that is provisioning, "
                              "not an external limit. Off by default; needs an owner set")
     parser.add_argument("--links-to", metavar="OWNER/REPO", default=None,
-                        help="list every web link in the tree to OWNER/REPO on a --forgejo server "
-                             "(owner and repo compared case-insensitively), as JSON on stdout: "
-                             "{repo, hosts, links: [{file, line, url, kind, ref?, path?}], "
+                        help="list every web link in the .md files of the tree to OWNER/REPO on a "
+                             "--forgejo server (owner and repo compared case-insensitively), as JSON "
+                             "on stdout: {repo, hosts, links: [{file, line, url, kind, ref?, path?}], "
                              "out_of_root_links, unreadable_files: [{file, reason}], "
-                             "unparsed_mentions: [{file, line, text}]}, sorted by file then line. "
-                             "kind is file, pull, commit, issue or other; ref and path are given when "
-                             "the URL states them. unparsed_mentions are plain-text mentions of the "
-                             "repository URL that no listed link covers (autolinks, bare URLs, HTML, "
-                             "URLs in code, links the Markdown scanner misreads). A consumer must "
-                             "treat a non-empty unreadable_files or unparsed_mentions as NOT FULLY "
-                             "MEASURED. Never touches the network: needs at least one --forgejo and "
-                             "cannot be combined with --online. Exit 0 when the list was made, even "
-                             "if empty; 1 on a usage error")
+                             "unparsed_mentions: [{file, line, text}]}, sorted by file then line "
+                             "(the line of the URL). kind is file, pull, commit, issue or other; ref "
+                             "and path are given when the URL states them. Every file of the tree, "
+                             "not only .md, is also searched as normalised text for the repository on "
+                             "a declared host (http(s), //host, ssh, user@host:owner/repo); a mention "
+                             "not matched by a listed link with the same URL on the same line goes "
+                             "to unparsed_mentions, and a file or directory that could not be read to "
+                             "unreadable_files. A consumer must treat a non-empty unparsed_mentions or "
+                             "unreadable_files as NOT FULLY MEASURED. Out of scope, and only this: "
+                             "directories named .git, node_modules, .venv, __pycache__, _build, .tox, "
+                             "dist or build; directories matching --exclude; --ignore-block regions; "
+                             "symlinks out of the root (listed in out_of_root_links) and broken ones; "
+                             "non-UTF-8 files whose bytes carry no declared host. Never touches the "
+                             "network: needs at least one --forgejo and cannot be combined with "
+                             "--online. Exit 0 when the list was made, even if empty; 1 on a usage "
+                             "error")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 

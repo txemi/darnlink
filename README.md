@@ -211,14 +211,25 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
 }
 ```
 
-**Read the last two keys before trusting the list.** `unreadable_files` names each `.md` that could not be read or
-is not UTF-8, with the reason: its links are unknown. `unparsed_mentions` comes from a second, plain-text search of
-the same files for `http(s)://[user@]<declared host>[:port][/prefix]/owner/repo[.git]` (case-insensitive, any
-scheme, skipping only `--ignore-block` regions): each mention that no listed link covers, with its line (at most 200
-characters). That catches what the Markdown link scanner does not read as a link to the repository — autolinks,
-bare URLs, HTML `<a href>`, a link nested in brackets or hidden by a stray backtick, a URL inside code, a scheme or
-port the declared names do not use. **A consumer must treat a non-empty `unreadable_files` or `unparsed_mentions`
-as "not fully measured"**; the exit code stays `0`, because the list itself was made.
+**Read the last two keys before trusting the list. A consumer must treat a non-empty `unparsed_mentions` or
+`unreadable_files` as "not fully measured"**; the exit code stays `0`, because the list itself was made.
+
+- **`unparsed_mentions`** comes from a second search, as text, of **every** file the walk sees (not only `.md`),
+  line by line on a normalised copy: backslash escapes removed, HTML entities and percent-encoding decoded. It finds
+  the repository on a declared host in any of `[scheme:]//[user@]host[:port][/prefix]/owner/repo[.git]` (http,
+  https, ssh, a protocol-relative `//host`) and `user@host:owner/repo`, case-insensitively, with `_`, `*` and `~`
+  read as emphasis around the URL. A mention is accounted for only when a listed link on the same line has the
+  same URL (host, owner, repo and the rest of the path, ignoring scheme, port, userinfo, `.git`, query and
+  fragment), occurrence for occurrence. Anything else is listed with its line (at most 200 characters): an
+  autolink, a bare URL, HTML, a link the Markdown scanner misreads, a URL in code or in the text of a link to
+  something else, and every mention in a file that is not Markdown.
+- **`unreadable_files`** names, with the reason, a file that could not be opened, a directory the walk could not
+  list (`unreadable directory`), and a file that is not UTF-8 (or is over 64 MiB) when its raw bytes carry a
+  declared host (ASCII or UTF-16). A non-UTF-8 file without one is skipped silently, so binaries do not flood it.
+- **Out of scope, and nothing else:** directories named by the default excludes (`.git`, `node_modules`, `.venv`,
+  `__pycache__`, `_build`, `.tox`, `dist`, `build`); directories matching `--exclude`; `--ignore-block` regions;
+  symlinks whose target is outside the scanned root (named in `out_of_root_links`) and broken symlinks; non-UTF-8
+  files whose bytes carry no declared host.
 
 - **`kind`**: `file` (`src/`, `raw/`, `media/`, `blob/` or `tree/` at a ref), `pull`, `commit`, `issue`, or `other`
   (the bare repository or its clone URL, `compare`, `wiki`, `releases`, a list such as `pulls`). `file` carries
@@ -234,7 +245,8 @@ as "not fully measured"**; the exit code stays `0`, because the list itself was 
   `click` destinations.
 - **Offline**: it never touches the network, so it refuses `--online`, and every flag that only means something
   online (`--write`, `--own…`, `--default-branch`), with exit `1`.
-- `links` is sorted by file, then line; `file` is relative to the scanned root.
+- `links` comes from `.md` files and is sorted by file, then line (the line of the URL); `file` is relative to
+  the scanned root.
 
 ### Experimental: references in YAML files (`darnlink yaml-refs`)
 

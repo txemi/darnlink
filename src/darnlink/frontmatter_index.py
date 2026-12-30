@@ -49,8 +49,15 @@ def iter_markdown_files(
     root: Path,
     excludes: set[str] = DEFAULT_EXCLUDES,
     out_of_root: List[Path] | None = None,
+    all_files: bool = False,
+    onerror=None,
 ) -> Iterator[Path]:
     """Yield all `.md` files under `root`, skipping excluded directory names.
+
+    `all_files=True` yields every file instead of only `.md`, and `onerror` is handed to `os.walk`
+    (it receives the `OSError` of a directory that could not be listed). Both exist for
+    `web-check --links-to`, which must know everything it did not read; the defaults keep the walk
+    every other command relies on.
 
     Each underlying file is yielded ONCE, under its canonical path. A symlink whose target is
     already indexed is skipped: it is another NAME for the same file, not another file.
@@ -80,10 +87,10 @@ def iter_markdown_files(
     """
     root = root.resolve()
     seen: set[Path] = set()
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=onerror):
         dirnames[:] = [d for d in dirnames if not dir_excluded(d, excludes)]
         for fn in filenames:
-            if not fn.lower().endswith(".md"):
+            if not all_files and not fn.lower().endswith(".md"):
                 continue
             path = Path(dirpath) / fn
             try:
