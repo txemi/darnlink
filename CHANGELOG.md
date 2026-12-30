@@ -16,7 +16,9 @@ All notable changes to darnlink are documented here. The format is based on
   (repeatable; `OwnRepo.extra_refs`) are now judged the same way. A `tag/` or `commit/` link, or a SHA-looking ref,
   is never forgiven, declared or not. Both recipes read `integration_branches` (a list of branch names, like
   `self_links_branches`) and pass one `--pending-branch` per valid entry; the "rung is INERT" note now fires only
-  when there is neither a default branch nor a declared one.
+  when there is neither a default branch nor a declared one, and a separate note says so when only the default
+  branch is unknown. A branch name with `/` never matches (a web link's ref is a single path segment), and
+  `web-check` says so on stderr.
 
 ## [0.46.0] — 2026-12-29
 

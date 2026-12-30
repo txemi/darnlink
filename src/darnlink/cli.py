@@ -694,6 +694,19 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                        "could not be asked — pass --default-branch)")
         print(f"  note: the pending-on-default-branch rung is INERT — {motivo}. A 404 to a file that "
               "exists here will be reported as broken.", file=sys.stderr)
+    elif not own.default_ref:
+        # Declared integration branches alone keep the rung alive for THOSE refs only; links on
+        # the default branch stay inert, and saying so keeps that half from failing in silence.
+        print("  note: the default branch is unknown (no origin/HEAD, and `ls-remote` could not be "
+              "asked — pass --default-branch): only links on the declared integration branch(es) "
+              f"{', '.join(sorted(own.extra_refs))} are judged against this tree; a 404 on the default "
+              "branch to a file that exists here will be reported as broken.", file=sys.stderr)
+    for rama in sorted(own.extra_refs) if own is not None else ():
+        if "/" in rama:
+            # The URL parser reads a ref as one path segment, so `release/2.0` can never match.
+            print(f"  note: integration branch `{rama}` contains `/`: web links read the ref as a "
+                  "single path segment, so it never matches and its links are judged as broken.",
+                  file=sys.stderr)
     findings, edits = check_web_links_online(root, token, fetcher or default_fetcher, block_markers,
                                              excludes, owners, out_of_root=web_out_of_root,
                                              include_mermaid=args.include_mermaid, own=own,

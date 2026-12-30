@@ -530,6 +530,20 @@ def test_pending_branch_end_to_end_through_the_cli(tmp_path, monkeypatch, capsys
     assert "web_unverifiable" in captured.out and "INERT" not in captured.err
 
 
+def test_a_pending_branch_with_a_slash_is_reported_as_never_matching(tmp_path, monkeypatch, capsys):
+    """A web link's ref is one path segment, so `release/2.0` can never match: say so, not silently."""
+    monkeypatch.setenv("FORGEJO_TOKEN", "fj")
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    root = _repo_with_tracked_file(tmp_path)
+    _git(root, "remote", "add", "origin", "https://forge.example.test/acme/handbook.git")
+    _w(root / "x.md", f"[a]({ML_FILE}) <!-- web-uuid: {UUID} -->\n")
+    args = [str(root), "--online", "--forgejo", f"{TS},{LAN}", "--default-branch", "master", "--json",
+            "--pending-branch", "master-linux", "--pending-branch", "release/2.0"]
+    assert _run_web_check_cli(args, fetcher=_fetcher({})) == 0
+    err = capsys.readouterr().err
+    assert "`release/2.0` contains `/`" in err and "`master-linux` contains" not in err
+
+
 # --- a link to a FOLDER is judged by its README.md, as locally ---------------------------------
 # Forgejo's raw API answers 404 for a path that is a directory. Locally a folder link is anchored to
 # its README.md (feature 011); the same link written as a URL must not read as missing.
