@@ -187,7 +187,8 @@ It never touches the network.
 
 Before a repository is moved, renamed or archived, you want to know which links in your tree point at it.
 `--links-to` lists them, with the same link reading, excludes and `--ignore-block` regions as `web-check`
-(plus Markdown reference definitions, `[id]: url`), on the servers you declare with `--forgejo`:
+(plus Markdown reference definitions, `[id]: url`, wherever a line starts with one), on the servers you declare
+with `--forgejo`:
 
 ```bash
 darnlink web-check . --links-to owner/repo --forgejo https://forge.example.org
@@ -204,9 +205,20 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
      "kind": "file", "ref": "main", "path": "docs/b.md"},
     {"file": "docs/a.md", "line": 7, "url": "https://forge.example.org/owner/repo/pulls/12", "kind": "pull"}
   ],
-  "out_of_root_links": []
+  "out_of_root_links": [],
+  "unreadable_files": [{"file": "notes/old.md", "reason": "not UTF-8 (byte 12)"}],
+  "unparsed_mentions": [{"file": "README.md", "line": 9, "text": "Clone <https://forge.example.org/owner/repo>"}]
 }
 ```
+
+**Read the last two keys before trusting the list.** `unreadable_files` names each `.md` that could not be read or
+is not UTF-8, with the reason: its links are unknown. `unparsed_mentions` comes from a second, plain-text search of
+the same files for `http(s)://[user@]<declared host>[:port][/prefix]/owner/repo[.git]` (case-insensitive, any
+scheme, skipping only `--ignore-block` regions): each mention that no listed link covers, with its line (at most 200
+characters). That catches what the Markdown link scanner does not read as a link to the repository — autolinks,
+bare URLs, HTML `<a href>`, a link nested in brackets or hidden by a stray backtick, a URL inside code, a scheme or
+port the declared names do not use. **A consumer must treat a non-empty `unreadable_files` or `unparsed_mentions`
+as "not fully measured"**; the exit code stays `0`, because the list itself was made.
 
 - **`kind`**: `file` (`src/`, `raw/`, `media/`, `blob/` or `tree/` at a ref), `pull`, `commit`, `issue`, or `other`
   (the bare repository or its clone URL, `compare`, `wiki`, `releases`, a list such as `pulls`). `file` carries
@@ -214,7 +226,10 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
   the one URL segment it occupies: a branch whose name holds `/` reads the rest of its name as part of the path.
 - **Matching**: owner and repo are compared case-insensitively (ASCII only), under every declared name of each
   server, `match-only:` names included; scheme and port are part of a name, as everywhere in `web-check`. A link to
-  the same `owner/repo` on github.com or on an undeclared host is not listed. Links in files that carry
+  the same `owner/repo` on github.com or on an undeclared host is not listed. Recognition is lenient, since a missed
+  link is the costly mistake: a raw non-ASCII path, a `<…>` destination with a space, userinfo
+  (`https://git@forge.example.org/owner/repo.git`) and `.git` on the repository segment, with or without a path
+  after it. Links in files that carry
   `<!-- darnlink-ignore-links -->` are listed: the file still carries them. `--include-mermaid` adds a diagram's
   `click` destinations.
 - **Offline**: it never touches the network, so it refuses `--online`, and every flag that only means something

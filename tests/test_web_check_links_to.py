@@ -174,3 +174,114 @@ def test_classify_repo_link_unit():
     # A lookalike owner (KELVIN SIGN) must not fold into an ASCII one.
     assert classify_repo_link(f"{TS}/\u212aacme/handbook", SERVERS, "kacme/handbook") is None
     assert classify_repo_link("https://github.com/acme/handbook/pull/1", SERVERS, "acme/handbook") is None
+
+
+# --- Round 2: a missed link is the costly failure, so recognition is lenient and has a safety net ---
+
+def _scan(root: Path, capsys, *extra: str) -> dict:
+    code = _run_web_check_cli([str(root), "--links-to", "acme/handbook", "--forgejo", f"{TS},{LAN}",
+                               *extra])
+    cap = capsys.readouterr()
+    assert code == 0, cap.err
+    return json.loads(cap.out)
+
+
+@pytest.mark.parametrize("text, kind, ref, path", [
+    # 1: a raw non-ASCII path (the ASCII guard is about scheme and host only)
+    (f"[a]({R}/src/branch/main/docs/A\u00f1o.md)", "file", "main", "docs/A\u00f1o.md"),
+    # 2: a `<...>` destination with a space
+    (f"[a](<{R}/src/branch/main/a b.md>)", "file", "main", "a b.md"),
+    # 3: userinfo in front of the host
+    ("[a](https://git@forge.example.test/acme/handbook.git)", "other", None, None),
+    # 9: `.git` on the repository segment, with a path after it
+    (f"[a]({R}.git/src/branch/main/a.md)", "file", "main", "a.md"),
+])
+def test_lenient_recognition(tmp_path, capsys, text, kind, ref, path):
+    _w(tmp_path / "a.md", text + "\n")
+    out = _scan(tmp_path, capsys)
+    assert [(x["kind"], x.get("ref"), x.get("path")) for x in out["links"]] == [(kind, ref, path)]
+    assert out["unparsed_mentions"] == [] and out["unreadable_files"] == []
+
+
+@pytest.mark.parametrize("before", ["# Heading", "<!-- a comment -->", "Some paragraph text."])
+def test_reference_definition_after_any_line(tmp_path, capsys, before):
+    # 4: listed even where CommonMark would not start a definition (after a paragraph line): the
+    # list over-reports rather than misses.
+    _w(tmp_path / "a.md", f"{before}\n[ref]: {R}/issues/4\n")
+    out = _scan(tmp_path, capsys)
+    assert [(x["line"], x["kind"]) for x in out["links"]] == [(2, "issue")]
+
+
+def test_plain_web_check_still_strict_on_shared_matching(tmp_path):
+    # Fixes 1 and 3 live behind `lenient=True`: the fetching side keeps its strict reading.
+    assert wl.parse_github_url(f"{R}/src/branch/main/docs/A\u00f1o.md", SERVERS) is None
+    assert wl.parse_github_url("https://git@forge.example.test/acme/handbook/src/branch/main/a.md",
+                               SERVERS) is None
+    assert wl.parse_github_url(f"{R}/src/branch/main/a.md", SERVERS) is not None
+
+
+def test_unreadable_and_non_utf8_files_are_listed_not_fatal(tmp_path, capsys):
+    # 7
+    _w(tmp_path / "good.md", f"[a]({R}/pulls/1)\n")
+    (tmp_path / "latin1.md").write_bytes("caf\xe9 [a](https://forge.example.test/acme/handbook)\n"
+                                         .encode("latin-1"))
+    out = _scan(tmp_path, capsys)
+    assert [x["file"] for x in out["links"]] == ["good.md"]
+    assert [u["file"] for u in out["unreadable_files"]] == ["latin1.md"]
+    assert "UTF-8" in out["unreadable_files"][0]["reason"]
+
+
+def test_os_error_is_listed(tmp_path, capsys, monkeypatch):
+    _w(tmp_path / "a.md", "x\n")
+    import darnlink.frontmatter_edit as fe
+
+    def denied(path):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr(fe, "read_text_keep_newlines", denied)
+    out = _scan(tmp_path, capsys)
+    assert out["unreadable_files"] == [{"file": "a.md", "reason": "cannot be read (Permission denied)"}]
+
+
+@pytest.mark.parametrize("text", [
+    # 5: a badge inside a link (the scanner yields only the image), nested brackets in the text
+    f"[![badge](https://img.example.test/b.svg)]({R})",
+    f"[see [1]]({R}/pulls/1)",
+    # 6: two stray backticks in different paragraphs hide what is between them
+    f"a ` tick\n\n[x]({R}/issues/2)\n\nanother ` tick",
+    # 8: autolink, bare URL, HTML
+    f"<{R}/pulls/3>",
+    f"see {R}/issues/4 here.",
+    f'<a href="{R}/src/branch/main/a.md">a</a>',
+    # a scheme the declared name does not use
+    "[x](http://forge.example.test/acme/handbook)",
+])
+def test_every_mention_is_listed_or_unparsed(tmp_path, capsys, text):
+    _w(tmp_path / "a.md", text + "\n")
+    out = _scan(tmp_path, capsys)
+    assert out["links"] or out["unparsed_mentions"], out
+    for m in out["unparsed_mentions"]:
+        assert "acme/handbook" in m["text"].lower() and len(m["text"]) <= 200
+
+
+def test_listed_links_are_not_repeated_as_mentions(tmp_path, capsys):
+    _w(tmp_path / "a.md", f"[{R}]({R}/pulls/1) and [x]({TS}/Acme/Handbook.git)\n\n[r]: {R}/issues/2\n")
+    out = _scan(tmp_path, capsys)
+    assert len(out["links"]) == 3
+    assert out["unparsed_mentions"] == []
+
+
+def test_mentions_respect_excludes_and_ignore_blocks_but_not_other_repos(tmp_path, capsys):
+    _w(tmp_path / "vendor" / "a.md", f"see {R}\n")
+    _w(tmp_path / "b.md", f"<!-- keep-start -->\nsee {R}\n<!-- keep-end -->\n"
+                          f"see {TS}/acme/handbook-two and {TS}/acme/handbook.io and "
+                          f"{OTHER_HOST}/acme/handbook\n")
+    out = _scan(tmp_path, capsys, "--exclude", "vendor", "--ignore-block", "keep")
+    assert out["unparsed_mentions"] == [] and out["links"] == []
+
+
+def test_mention_text_is_capped(tmp_path, capsys):
+    _w(tmp_path / "a.md", "x" * 500 + f" {R} " + "y" * 500 + "\n")
+    m = _scan(tmp_path, capsys)["unparsed_mentions"]
+    assert len(m) == 1 and m[0]["line"] == 1
+    assert len(m[0]["text"]) <= 200 and R in m[0]["text"]

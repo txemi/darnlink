@@ -13,10 +13,16 @@ All notable changes to darnlink are documented here. The format is based on
   `web-check` reads (plus Markdown reference definitions; `--include-mermaid` adds a diagram's `click`
   destinations), with the same excludes, `--ignore-block` regions and code spans, and keeps those whose target is
   `OWNER/REPO` (case-insensitive) on a declared `--forgejo` server. It prints one JSON object
-  (`repo`, `hosts`, `links: [{file, line, url, kind, ref?, path?}]`, `out_of_root_links`), sorted by file then
-  line, where `kind` is `file`, `pull`, `commit`, `issue` or `other`. Exit 0 when the list was made, empty or not;
-  1 on a usage error, which includes `--links-to` without `--forgejo`, with `--online`, or with any flag that only
-  means something online.
+  (`repo`, `hosts`, `links: [{file, line, url, kind, ref?, path?}]`, `out_of_root_links`,
+  `unreadable_files: [{file, reason}]`, `unparsed_mentions: [{file, line, text}]`), sorted by file then line,
+  where `kind` is `file`, `pull`, `commit`, `issue` or `other`. Recognition is lenient (a raw non-ASCII path, a
+  `<…>` destination with a space, userinfo, `.git` before a path, a reference definition after any line), and a
+  plain-text search of the same files reports every mention of the repository URL that no listed link covers
+  (autolinks, bare URLs, HTML, URLs in code, links the scanner misreads) in `unparsed_mentions`; a file that cannot
+  be read or is not UTF-8 goes to `unreadable_files`. A consumer must treat either key, non-empty, as "not fully
+  measured". Exit 0 when the list was made, empty or not; 1 on a usage error, which includes `--links-to` without
+  `--forgejo`, with `--online`, or with any flag that only means something online. Plain `web-check` keeps its
+  strict URL reading.
 
 ## [0.46.0] — 2026-12-29
 

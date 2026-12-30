@@ -285,11 +285,18 @@ def parse_github_url(url: str, forgejo: Sequence[ForgejoServer] = ()) -> Optiona
     return _parse_forgejo_url(url, forgejo) if forgejo else None
 
 
-def _forgejo_paths(url: str, servers: Sequence[ForgejoServer]) -> List[Tuple[ForgejoServer, str]]:
+def _forgejo_paths(url: str, servers: Sequence[ForgejoServer], lenient: bool = False
+                   ) -> List[Tuple[ForgejoServer, str]]:
     """Every `(server, path below the declared name)` reading of `url`, MOST SPECIFIC NAME FIRST.
     Scheme and port are part of the name: a link written `http://` to a name declared `https://` is
-    a different origin and is not recognised. The path is still percent-encoded, as in the URL."""
-    if not url.isascii():
+    a different origin and is not recognised. The path is still percent-encoded, as in the URL.
+
+    `lenient` is for a caller that only has to RECOGNISE a link, never fetch it (`--links-to`): the
+    ASCII guard applies to the scheme and the host alone, so a path with raw non-ASCII characters is
+    read, and userinfo (`https://git@host/…`) is allowed. The default keeps the strict reading the
+    fetching side relies on."""
+    origin_part = "/".join(url.split("/", 3)[:3])  # `scheme://netloc`, what the guard is about
+    if not (origin_part if lenient else url).isascii():
         return []  # declared names are ASCII; a lookalike host must not casefold its way in
     try:
         sp = urllib.parse.urlsplit(url)
@@ -297,7 +304,9 @@ def _forgejo_paths(url: str, servers: Sequence[ForgejoServer]) -> List[Tuple[For
     except ValueError:
         return []
     scheme = sp.scheme.lower()
-    if scheme not in ("http", "https") or not sp.hostname or sp.username is not None:
+    if scheme not in ("http", "https") or not sp.hostname:
+        return []
+    if sp.username is not None and not lenient:
         return []
     default_port = {"http": 80, "https": 443}[scheme]
     netloc = sp.hostname.lower() if port in (None, default_port) else f"{sp.hostname.lower()}:{port}"
@@ -1297,10 +1306,14 @@ _REF_DEF_TITLE_RE = re.compile(r"[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^)\n]*\))")
 _SAME_LINE_WEB_UUID_RE = re.compile(r"[ \t]*<!--\s*web-uuid:\s*(?P<uuid>[0-9a-fA-F-]{36})\s*-->")
 
 
-def _self_link_candidates(content: str, ignore: Sequence[Span]):
+def _self_link_candidates(content: str, ignore: Sequence[Span], paragraph_rule: bool = True):
     """Feature 026: every `(href, start, href_span, anchor_span, exempt)` the self-link axis looks at:
     inline links (through `find_web_links`) and reference definitions. `href_span` is the href's
-    place in `content`; `anchor_span` the same-line `web-uuid` comment right after the link."""
+    place in `content`; `anchor_span` the same-line `web-uuid` comment right after the link.
+
+    `paragraph_rule=False` (`--links-to`) takes every definition at the start of a line, even one
+    whose previous line is not blank: a list of what would break must over-report rather than miss
+    a definition that follows a heading or an HTML comment."""
     out = []
     for link in find_web_links(content, ignore):
         inner_start = link.start + len(link.text) + 3
@@ -1317,7 +1330,7 @@ def _self_link_candidates(content: str, ignore: Sequence[Span]):
             continue
         # CommonMark: a definition cannot interrupt a paragraph. The previous line must be blank,
         # the start of the file, or another definition.
-        if m.start() > 0:
+        if paragraph_rule and m.start() > 0:
             prev_start = content.rfind("\n", 0, m.start() - 1) + 1
             prev = content[prev_start:m.start() - 1]
             if prev.strip() and not _REF_DEF_RE.match(prev):
@@ -1470,20 +1483,22 @@ def classify_repo_link(url: str, forgejo: Sequence[ForgejoServer], repo: str
                        ) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
     """`(kind, ref, path)` when `url` names `repo` (`owner/repo`, compared case-insensitively, ASCII
     only) on one of the declared `forgejo` servers, else None. Recognised under every declared name,
-    match-only ones too, with the same host rules as the rest of `web-check`. Pure; no network."""
+    match-only ones too. Pure; no network.
+
+    Read leniently, because this only RECOGNISES a link and a missed one is the costly mistake: a
+    raw non-ASCII path, a space (a `<…>` destination), userinfo (`https://git@host/…`) and a `.git`
+    suffix on the repository segment, with or without a path after it, are all accepted."""
     url = url.strip()
-    if _DISALLOWED_URL_CHARS_RE.search(url):
-        return None
     wanted = repo.lower()
-    for _server, path in _forgejo_paths(url, forgejo):
+    for _server, path in _forgejo_paths(url, forgejo, lenient=True):
         segments = path.split("/")[1:]  # the path starts with `/`
         while segments and not segments[-1]:
             segments.pop()  # a trailing slash names the same page
         if len(segments) < 2:
             continue  # a less specific name may still read an owner and a repo here
         owner, name = unquote(segments[0]), unquote(segments[1])
-        if len(segments) == 2 and name.lower().endswith(".git"):
-            name = name[:-4]  # the clone URL of the repository
+        if name.lower().endswith(".git"):
+            name = name[:-4]  # the clone URL, or a page under it: Forgejo serves both
         # ASCII only, and `.lower()` rather than `.casefold()`: same hardening as the self-link axis
         # (U+212A folds to `k`, which would let a lookalike owner match).
         if not (owner.isascii() and name.isascii()):
@@ -1494,6 +1509,43 @@ def classify_repo_link(url: str, forgejo: Sequence[ForgejoServer], repo: str
     return None
 
 
+@dataclass
+class RepoLinksScan:
+    """What `web-check --links-to` measured. `links` is the answer; the other two say where the
+    answer may be incomplete, and a consumer must read a non-empty one as "not fully measured"."""
+    links: List[RepoLink]
+    #: `(file, reason)`: a `.md` that could not be read, or is not UTF-8. Its links are unknown.
+    unreadable_files: List[Tuple[Path, str]]
+    #: `(file, line, text)`: a plain-text mention of the repository URL that no listed link covers
+    #: (an autolink, a bare URL, an HTML `<a href>`, a link the Markdown scanner misreads, a URL in
+    #: code, or one written with a scheme or port the declared names do not use).
+    unparsed_mentions: List[Tuple[Path, int, str]]
+
+
+#: How much of a line `unparsed_mentions` quotes.
+MENTION_TEXT_MAX = 200
+
+
+def _repo_mention_patterns(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.Pattern"]:
+    """The plain-text safety net of `--links-to`: `http(s)://[userinfo@]<declared host>[:port]
+    [/prefix]/<owner>/<repo>[.git]`, case-insensitive, for every declared name. Wider than what
+    `classify_repo_link` lists on purpose (any scheme, any port when the name has none), so what it
+    finds and the list does not cover is reported rather than lost."""
+    owner, name = repo.split("/", 1)
+    tail = (re.escape(owner) + "/" + re.escape(name)
+            + r"(?:\.git)?(?![A-Za-z0-9_-]|\.[A-Za-z0-9_-])")
+    out = []
+    for server in forgejo:
+        for base in server.all_names:
+            rest = base.split("://", 1)[1]
+            netloc, _, prefix = rest.partition("/")
+            host = re.escape(netloc) + ("" if ":" in netloc else r"(?::\d+)?")
+            pre = re.escape("/" + prefix) if prefix else ""
+            out.append(re.compile(r"https?://(?:[^\s/@<>\"'()\[\]]*@)?" + host + pre + "/" + tail,
+                                  re.IGNORECASE))
+    return out
+
+
 def find_links_to_repo(
     root: Path,
     forgejo: Sequence[ForgejoServer],
@@ -1502,43 +1554,80 @@ def find_links_to_repo(
     excludes: Optional[set] = None,
     include_mermaid: bool = False,
     out_of_root: Optional[List[Path]] = None,
-) -> List[RepoLink]:
+) -> RepoLinksScan:
     """`web-check --links-to`: every web link in the tree to `repo` on a declared server, sorted by
-    file, then line. Offline; never fetches.
+    file, then line, plus what may be missing from that list. Offline; never fetches.
 
     It reads the links `web-check` reads (`find_web_links`, with `--include-mermaid` adding a
-    diagram's `click` destinations) plus Markdown reference definitions, as the self-link axis does:
-    a list meant to say what would break must not miss a `[id]: url`. Excludes, `--ignore-block`
-    regions and code spans are honoured like everywhere in `web-check`. The file-level opt-outs are
-    NOT a reason to leave a link out: a file that asks darnlink to leave its links alone still
-    carries them, and `web-check` lists them too."""
+    diagram's `click` destinations) plus Markdown reference definitions, wherever a line starts
+    with one: a list meant to say what would break must not miss a `[id]: url`. Excludes,
+    `--ignore-block` regions and code spans are honoured like everywhere in `web-check`. The
+    file-level opt-outs are NOT a reason to leave a link out: a file that asks darnlink to leave its
+    links alone still carries them, and `web-check` lists them too.
+
+    The Markdown scanner does not see every way a URL can sit in a file (autolinks, bare URLs, HTML,
+    nested brackets, stray backticks), so the same files are also searched as plain text
+    (`_repo_mention_patterns`), skipping only `--ignore-block` regions: a mention that no listed link
+    covers goes to `unparsed_mentions`. A file that cannot be read goes to `unreadable_files`."""
     from .frontmatter_index import iter_markdown_files, DEFAULT_EXCLUDES
     from .frontmatter_edit import read_text_keep_newlines
 
+    scan = RepoLinksScan([], [], [])
     if not forgejo:
-        return []
+        return scan
     if excludes is None:
         excludes = DEFAULT_EXCLUDES
-    out: List[RepoLink] = []
+    patterns = _repo_mention_patterns(forgejo, repo)
     for f in iter_markdown_files(root, excludes, out_of_root=out_of_root):
         try:
             content = read_text_keep_newlines(f)
-        except Exception:
+        except UnicodeDecodeError as e:
+            scan.unreadable_files.append((f, f"not UTF-8 (byte {e.start})"))
+            continue
+        except OSError as e:
+            scan.unreadable_files.append((f, f"cannot be read ({e.strerror or type(e).__name__})"))
             continue
         blocks = ignored_spans(content, block_markers)
-        candidates = [(href, start) for href, start, *_ in
-                      _self_link_candidates(content, blocks + code_spans(content))]
+        candidates = []  # (href, link start, href span)
+        for href, start, span, *_ in _self_link_candidates(content, blocks + code_spans(content),
+                                                           paragraph_rule=False):
+            candidates.append((href, start, span))
         if include_mermaid:
-            candidates += [(w.href, w.start) for w in find_mermaid_web_links(content, blocks)]
-        for href, start in candidates:
+            candidates += [(w.href, w.start, (w.start, w.start + len(w.href)))
+                           for w in find_mermaid_web_links(content, blocks)]
+        covered: List[Tuple[int, int]] = []
+        for href, start, span in candidates:
             hit = classify_repo_link(href, forgejo, repo)
             if hit is None:
                 continue
             kind, ref, path = hit
             line = content.count("\n", 0, start) + 1
-            out.append(RepoLink(f, line, href.strip(), kind, ref, path, start))
-    out.sort(key=lambda r: (str(r.file), r.line, r.start))
-    return out
+            scan.links.append(RepoLink(f, line, href.strip(), kind, ref, path, start))
+            if span is None:
+                at = content.find(href, start)
+                span = (at, at + len(href)) if at >= 0 else (start, start)
+            # From the start of the link to the end of its destination: a URL written as the link's
+            # own text (`[https://…](https://…)`) is part of the same link, not another mention.
+            covered.append((min(start, span[0]), span[1]))
+        seen = set()
+        for pattern in patterns:
+            for m in pattern.finditer(content):
+                at = m.start()
+                if at in seen or _in_spans(at, blocks) or any(a <= at < b for a, b in covered):
+                    continue
+                seen.add(at)
+                line_start = content.rfind("\n", 0, at) + 1
+                line_end = content.find("\n", at)
+                text = content[line_start:line_end if line_end >= 0 else len(content)].rstrip("\r")
+                col = at - line_start
+                if len(text) > MENTION_TEXT_MAX:
+                    begin = max(0, min(col - 40, len(text) - MENTION_TEXT_MAX))
+                    text = text[begin:begin + MENTION_TEXT_MAX]
+                scan.unparsed_mentions.append((f, content.count("\n", 0, at) + 1, text.strip()))
+    scan.links.sort(key=lambda r: (str(r.file), r.line, r.start))
+    scan.unparsed_mentions.sort(key=lambda m: (str(m[0]), m[1]))
+    scan.unreadable_files.sort(key=lambda u: str(u[0]))
+    return scan
 
 
 class RemoteAnchorChecker:
