@@ -66,8 +66,9 @@ Without `self_links_scope`, or with `"all"`, the gate behaves exactly as in feat
 ## Review follow-ups (PR #81)
 
 - `self_links_include_raw` is read like every other boolean key: the closed list of spellings, any case, and the
-  environment override `DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW`. Any other value stops the gate (exit 1) in both
-  recipes, so a typo can never quietly judge `raw/` links as kept.
+  environment override `DARNLINK_GATE_SELF_LINKS_INCLUDE_RAW`. While `self_links` is on, any other value stops the
+  gate (exit 1) in both recipes, so a typo can never quietly judge `raw/` links as kept; with `self_links: off` the
+  key is not read.
 - With `self_links_scope: rewritable` and no `self_links_branches`, both recipes warn: on a detached checkout (CI)
   there is no checked-out branch, so every finding would be kept and the ratchet would never bite.
 - The staged pass prints the `N self web link(s) kept` summary too (FR-004).
