@@ -594,7 +594,9 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "dist or build; directories matching --exclude; --ignore-block regions; "
                              "file or directory symlinks out of the root (listed in out_of_root_links) "
                              "and broken ones; "
-                             "non-UTF-8 files whose bytes carry no declared host. Never touches the "
+                             "non-UTF-8 files whose bytes carry no declared host; a declared host "
+                             "given as an IPv6 literal; a URL whose host is split across lines by a "
+                             "line continuation. Never touches the "
                              "network: needs at least one --forgejo and cannot be combined with "
                              "--online. Exit 0 when the list was made, even if empty; 1 on a usage "
                              "error")

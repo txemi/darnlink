@@ -1658,7 +1658,7 @@ def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.P
     `<declared host>:<owner>/<repo>`, followed by a boundary, WHATEVER precedes the host (a scheme,
     `//`, any userinfo and `@`, or nothing at all). So no userinfo, however long or odd (spaces,
     `/`, quotes, `${{ … }}`, `$(…)`), can hide a mention. The host must not continue a longer name
-    (`x.host`, `myhost`), but any other character may precede it (`X=host`, `${U:-host}`), and a
+    (`x.host`, `myhost`, `old-host`), but any other character may precede it (`X=host`, `${U:-host}`), and a
     fully-qualified trailing dot may follow it (`host./o/r`). Repeated slashes are accepted; `_`, `*` and `~` right after the
     repository name are delimiters (emphasis), so `o/r_x` is not `o/r`. The only lookbehind is one
     character and every repetition is bounded or anchored on a literal, so a line costs linear
@@ -1672,7 +1672,7 @@ def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.P
            if prefixes else "")
     end = r"(?:\.git)?(?![A-Za-z0-9-]|\.[A-Za-z0-9_-]|[_*~]+[A-Za-z0-9])"
     rest = r"(?P<rest>/[^\s<>\"'`()\[\]{}|\\^]{0,4096})?"
-    net = (r"(?<![A-Za-z0-9.])(?P<host>" + host_alt + r")\.?"
+    net = (r"(?<![A-Za-z0-9.])(?<![A-Za-z0-9]-)(?P<host>" + host_alt + r")\.?"
            r"(?:(?::(?P<port>\d{1,5}))?" + pre + r"/+|(?P<scp>:)/*)"
            "(?P<owner>" + re.escape(owner) + ")/+(?P<repo>" + re.escape(name) + ")" + end + rest)
     marker = r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,15})://"

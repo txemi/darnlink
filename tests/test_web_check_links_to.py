@@ -637,3 +637,18 @@ def test_punctuation_before_a_bare_host_is_accepted(tmp_path, capsys, before):
 def test_a_longer_host_name_is_still_rejected(tmp_path, capsys, before):
     _w(tmp_path / "a.sh", f"{before}{H}/acme/handbook\n")
     assert _scan(tmp_path, capsys)["unparsed_mentions"] == []
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.txt", f"https://old-{H}/acme/handbook and old-{H}/acme/handbook and x1-{H}:acme/handbook\n"),
+    ("b.md", f"[x](https://old-{H}/acme/handbook/pulls/1)\n"),
+])
+def test_a_hyphenated_longer_host_is_not_the_host(tmp_path, capsys, name, text):
+    _w(tmp_path / name, text)
+    out = _scan(tmp_path, capsys)
+    assert out["links"] == [] and out["unparsed_mentions"] == []
+
+
+def test_shell_default_before_a_bare_host_still_matches(tmp_path, capsys):
+    _w(tmp_path / "a.sh", f"${{U:-{H}/acme/handbook}}\n")
+    assert [x["url"] for x in _scan(tmp_path, capsys)["unparsed_mentions"]] == [f"https://{H}/acme/handbook"]
