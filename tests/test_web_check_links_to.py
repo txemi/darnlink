@@ -536,3 +536,67 @@ def test_many_mentions_on_one_line_is_linear(tmp_path, capsys):
     out = _scan(tmp_path, capsys)
     assert time.perf_counter() - t0 < 2.0
     assert len(out["unparsed_mentions"]) == 4000
+
+
+# --- Round 6: the net is anchored on the host, so no userinfo can hide a mention ---
+
+H = "forge.example.test"
+JWT = "eyJ" + "a" * 300 + ".eyJ" + "b" * 200 + ".sig"
+USERINFOS = ["ghp_tok0123456789", "x:${{ secrets.T }}", "x:$(cat /run/t)", "x:pa'ss", f"x:{JWT}"]
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.md", f"```\ngit clone https://ghp_tok0123456789@{H}/acme/handbook.git\n```\n"),
+    ("b.md", f"run `git clone https://ghp_tok0123456789@{H}/acme/handbook.git` once\n"),
+    ("ci.yml", f"url: https://x:${{{{ secrets.T }}}}@{H}/acme/handbook.git\n"),
+    ("c.sh", f"git push https://x:$(cat /run/t)@{H}/acme/handbook.git\n"),
+    ("d.txt", f"https://x:pa'ss@{H}/acme/handbook\n"),
+    ("e.txt", f"https://x:{JWT}@{H}/acme/handbook.git\n"),
+])
+def test_any_userinfo_still_yields_a_mention(tmp_path, capsys, name, text):
+    _w(tmp_path / name, text)
+    out = _scan(tmp_path, capsys)
+    m = out["unparsed_mentions"]
+    assert [(x["url"], x["had_userinfo"], x["kind"]) for x in m] == [(f"https://{H}/acme/handbook", True, "other")]
+    printed = json.dumps(out)
+    for secret in ("ghp_tok", "secrets.T", "cat /run/t", "pa'ss", "pa\\u0027ss", "eyJ", "x:"):
+        assert secret not in printed
+
+
+def test_bare_and_scp_host_forms_are_mentions(tmp_path, capsys):
+    _w(tmp_path / "a.txt", f"see {H}/acme/handbook/pulls/7 and {H}:acme/handbook.git\n")
+    m = _scan(tmp_path, capsys)["unparsed_mentions"]
+    assert [(x["url"], x["kind"], x["had_userinfo"]) for x in m] == [
+        (f"https://{H}/acme/handbook/pulls/7", "pull", False), (f"ssh://{H}/acme/handbook", "other", False)]
+
+
+def test_longer_repo_or_host_names_are_not_mentions(tmp_path, capsys):
+    _w(tmp_path / "a.txt", f"{H}/acme/handbookx {H}/acme/handbook-old https://{H}/acme/handbook-old "
+                           f"my{H}/acme/handbook x.{H}/acme/handbook {H}.evil/acme/handbook\n")
+    assert _scan(tmp_path, capsys)["unparsed_mentions"] == []
+
+
+def test_no_userinfo_ever_reaches_the_output(tmp_path, capsys):
+    lines = [f"[l{i}](https://{u}@{H}/acme/handbook/pulls/{i}) and https://{u}@{H}/acme/handbook/issues/{i}"
+             for i, u in enumerate(USERINFOS)]
+    _w(tmp_path / "a.md", "\n".join(lines) + "\n")
+    _w(tmp_path / "b.txt", "\n".join(lines) + "\n")
+    out = _scan(tmp_path, capsys)
+    # A destination with spaces is not a Markdown link, so it is a mention instead: nothing is lost.
+    assert len(out["links"]) >= len(USERINFOS) - 1
+    assert len(out["links"]) + len(out["unparsed_mentions"]) == 4 * len(USERINFOS)
+    assert all(x["had_userinfo"] for x in out["links"] + out["unparsed_mentions"])
+    printed = json.dumps(out)
+    assert "@" not in printed and "eyJ" not in printed and "ghp_" not in printed
+
+
+def test_long_runs_before_the_host_stay_linear(tmp_path, capsys):
+    import time
+    line = ("https://" + "u" * 200_000 + "@" + f"{H}/acme/handbook "
+            + " ".join(f"x{'/' * 50}{H}//acme//handbook/{i}" for i in range(4000))
+            + " " + "/" * 100_000 + H + "/" * 100_000 + "acme")
+    _w(tmp_path / "big.txt", line + "\n")
+    t0 = time.perf_counter()
+    out = _scan(tmp_path, capsys)
+    assert time.perf_counter() - t0 < 2.0
+    assert len(out["unparsed_mentions"]) == 4001

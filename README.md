@@ -221,9 +221,12 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
 - **`unparsed_mentions`** comes from a second search, as text, of **every** file the walk sees (not only `.md`),
   line by line, both raw and in a decoded copy (backslash escapes removed, HTML entities and percent-encoding
   decoded), keeping one mention per place in the line. It finds
-  the repository on a declared host in any of `[scheme:]//[user@]host[:port][/prefix]/owner/repo[.git]` (http,
-  https, ssh, a protocol-relative `//host`) and `user@host:owner/repo`, case-insensitively, with `_`, `*` and `~`
-  read as emphasis around the URL. A mention is accounted for only when a listed link on the same line has the
+  every `host[:port][/prefix]/owner/repo[.git]` and scp-like `host:owner/repo` on a declared host,
+  case-insensitively, followed by a boundary, **whatever precedes the host**: a scheme, `//`, any userinfo and `@`
+  (with spaces, quotes, `${{ … }}`, `$(…)`, of any length), or nothing at all, so a bare `host/owner/repo` counts.
+  `owner/repo-old` and `owner/repox` are not `owner/repo`, nor is `myhost` or `x.host` the host; `_`, `*` and `~`
+  are read as emphasis around the URL. The scheme in `url` is the one written before the host (or before its
+  userinfo), `ssh` for the scp-like form, `https` otherwise. A mention is accounted for only when a listed link on the same line has the
   same URL (host, owner, repo and the rest of the path, ignoring scheme, port, userinfo, `.git`, query and
   fragment), occurrence for occurrence; a link whose text shows its own destination (`[URL](URL)`) accounts for
   both. Anything else is listed, with its line, column and the same fields as a link: an
@@ -233,8 +236,8 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
   list (`unreadable directory`), and a file that is not UTF-8 (or is over 64 MiB) when its raw bytes carry a
   declared host (ASCII or UTF-16). A non-UTF-8 file without one is skipped silently, so binaries do not flood it.
 - **The output never contains raw input text.** `url` is rebuilt from the parsed parts as
-  `scheme://host[:port][/prefix]/owner/repo[/rest]` (scp and `ssh://` forms as `ssh://`, an unknown scheme as
-  `//host`), never with userinfo, query or fragment; `had_userinfo`, `had_query` and `had_fragment` say one was
+  `scheme://host[:port][/prefix]/owner/repo[/rest]` (scp and `ssh://` forms as `ssh://`; no scheme, or an
+  unknown one, as `https://`), never with userinfo, query or fragment; `had_userinfo`, `had_query` and `had_fragment` say one was
   there, so nothing is hidden silently. A segment of `ref`, `path`, `url` or a file name that looks like a
   credential (`token=`, `password=`, `secret=`, `api_key=` and similar keys, anything with `@`, and `ghp_`,
   `github_pat_`, `glpat-`-style prefixes), judged after full percent-decoding, is printed as `***`.

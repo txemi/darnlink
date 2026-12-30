@@ -1498,7 +1498,7 @@ def mask_path(value: Optional[str]) -> Optional[str]:
     return "/".join(_mask_segment(seg) for seg in value.split("/"))
 
 
-#: Schemes `url` keeps; any other is dropped and the URL is written protocol-relative (`//host…`).
+#: Schemes `url` keeps; any other (or none, as in `//host…`) is written as `https`.
 _KNOWN_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"})
 
 
@@ -1508,7 +1508,7 @@ def _rebuild_url(scheme: Optional[str], host: str, port: Optional[str], prefix: 
     no fragment, and each rest segment fully decoded, masked if it looks like a credential and
     quoted again."""
     scheme = (scheme or "").lower()
-    head = f"{scheme}://" if scheme in _KNOWN_SCHEMES else "//"
+    head = f"{scheme if scheme in _KNOWN_SCHEMES else 'https'}://"
     netloc = host.lower() + (f":{int(port)}" if port else "")
     prefix = re.sub(r"/{2,}", "/", prefix or "").rstrip("/")
     segments = [seg for seg in re.sub(r"/{2,}", "/", rest or "").split("/") if seg]
@@ -1646,12 +1646,17 @@ def _decode_line(line: str) -> Tuple[str, List[int]]:
 
 
 def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.Pattern"]:
-    """The plain-text safety net of `--links-to`, for every declared host and case-insensitive:
-    `[scheme:]//[userinfo@]host[:port][/prefix]/owner/repo[.git][/rest]` (http, https, ssh, a
-    protocol-relative `//host`, anything with a scheme; userinfo may itself hold `@`) and the
-    scp-like `user@host:owner/repo`. Repeated slashes are accepted; `_`, `*` and `~` right after the
-    repository name are delimiters (emphasis), so `_https://host/o/r_` is found and `o/r_x` is not
-    `o/r`. Every repetition is bounded, so a line costs linear time."""
+    """The plain-text safety net of `--links-to`: `[net, scheme_marker]`.
+
+    `net` is anchored on the authority-and-repository part only, case-insensitive:
+    `<declared host>[:<port>][/<prefix>]/<owner>/<repo>[.git]` or the scp-like
+    `<declared host>:<owner>/<repo>`, followed by a boundary, WHATEVER precedes the host (a scheme,
+    `//`, any userinfo and `@`, or nothing at all). So no userinfo, however long or odd (spaces,
+    `/`, quotes, `${{ … }}`, `$(…)`), can hide a mention. The host must not continue a longer name
+    (`x.host`, `myhost`). Repeated slashes are accepted; `_`, `*` and `~` right after the
+    repository name are delimiters (emphasis), so `o/r_x` is not `o/r`. The only lookbehind is one
+    character and every repetition is bounded or anchored on a literal, so a line costs linear
+    time. `scheme_marker` finds `scheme://`, used only to name the scheme of what `net` found."""
     owner, name = repo.split("/", 1)
     hosts = sorted({h for s in forgejo for h in s.hostnames() if h}, key=len, reverse=True)
     prefixes = sorted({urllib.parse.urlsplit(b).path for s in forgejo for b in s.all_names} - {""},
@@ -1661,16 +1666,14 @@ def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.P
            if prefixes else "")
     end = r"(?:\.git)?(?![A-Za-z0-9-]|\.[A-Za-z0-9_-]|[_*~]+[A-Za-z0-9])"
     rest = r"(?P<rest>/[^\s<>\"'`()\[\]{}|\\^]{0,4096})?"
-    target = "(?P<owner>" + re.escape(owner) + ")/+(?P<repo>" + re.escape(name) + ")" + end + rest
-    url_form = (r"(?<![A-Za-z0-9+.-])(?:(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,15}):)?//"
-                r"(?P<userinfo>[^\s/<>\"'`]{0,256}@)?(?P<host>" + host_alt + r")(?::(?P<port>\d{1,5}))?"
-                + pre + "/+" + target)
-    scp_form = (r"(?<![A-Za-z0-9.@%+-])(?P<userinfo>[^\s/@<>\"'`:]{1,256}@)(?P<host>" + host_alt + r"):/*"
-                + target)
-    return [re.compile(url_form, re.IGNORECASE), re.compile(scp_form, re.IGNORECASE)]
+    net = (r"(?<![A-Za-z0-9.-])(?P<host>" + host_alt + r")"
+           r"(?:(?::(?P<port>\d{1,5}))?" + pre + r"/+|(?P<scp>:)/*)"
+           "(?P<owner>" + re.escape(owner) + ")/+(?P<repo>" + re.escape(name) + ")" + end + rest)
+    marker = r"(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]{0,15})://"
+    return [re.compile(net, re.IGNORECASE), re.compile(marker)]
 
 
-def _mention_parts(m: "re.Match", scp: bool) -> dict:
+def _mention_parts(m: "re.Match", scheme: Optional[str], had_userinfo: bool) -> dict:
     """A safety-net match -> the same parts `_link_parts` gives, plus its comparison key: host
     without scheme, port or userinfo; owner; repo without `.git`; and the rest of the path without
     query, fragment, trailing slash or trailing punctuation, fully decoded. All lowercased."""
@@ -1684,10 +1687,41 @@ def _mention_parts(m: "re.Match", scp: bool) -> dict:
     segments = [seg for seg in path_part.split("/") if seg]
     key = (g["host"].lower(), g["owner"].lower(), g["repo"].lower(),
            _fully_unquote(path_part).rstrip("/").lower())
-    return {"scheme": "ssh" if scp else g.get("scheme"), "host": g["host"], "port": g.get("port"),
+    return {"scheme": scheme, "host": g["host"], "port": g.get("port"),
             "prefix": g.get("prefix") or "", "owner": g["owner"], "name": g["repo"],
-            "segments": segments, "had_userinfo": bool(g.get("userinfo")),
+            "segments": segments, "had_userinfo": had_userinfo,
             "had_query": bool(question), "had_fragment": bool(hash_mark), "key": key}
+
+
+def _text_mentions(text: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, int, dict]]:
+    """`(start, end, parts)` of every `net` match in `text`. The scheme is the one written right
+    before the host (`scheme://host`), or before the userinfo when an `@` comes directly before the
+    host (`scheme://…@host`, taken from the nearest `scheme://` after the previous mention);
+    `ssh` for an scp-like form without one; `https` otherwise. A mention starts at its scheme when
+    one is found, at its host otherwise. Markers are found once per text
+    and looked up by bisection, so this stays linear."""
+    net, marker = res
+    starts: List[int] = []
+    ends: List[int] = []
+    schemes: List[str] = []
+    for mk in marker.finditer(text):
+        starts.append(mk.start())
+        ends.append(mk.end())
+        schemes.append(mk.group(1).lower())
+    out = []
+    prev_end = 0
+    for m in net.finditer(text):
+        host_at = m.start("host")
+        had_userinfo = host_at > 0 and text[host_at - 1] == "@"
+        scheme, start = None, m.start()
+        i = bisect.bisect_right(ends, host_at) - 1
+        if i >= 0 and starts[i] >= prev_end and (ends[i] == host_at or had_userinfo):
+            scheme, start = schemes[i], starts[i]  # the mention starts at its scheme
+        if scheme is None:
+            scheme = "ssh" if m.group("scp") else "https"
+        out.append((start, m.end(), _mention_parts(m, scheme, had_userinfo)))
+        prev_end = m.end()
+    return out
 
 
 def _line_mentions(line: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, dict]]:
@@ -1697,12 +1731,10 @@ def _line_mentions(line: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, di
     hits = []  # (raw start, preference, raw end, parts)
     if _DECODE_TOKEN_RE.search(line):
         decoded, origin = _decode_line(line)
-        for i, rx in enumerate(res):
-            for m in rx.finditer(decoded):
-                hits.append((origin[m.start()], 0, origin[m.end() - 1] + 1, _mention_parts(m, i == 1)))
-    for i, rx in enumerate(res):
-        for m in rx.finditer(line):
-            hits.append((m.start(), 1, m.end(), _mention_parts(m, i == 1)))
+        for start, end, parts in _text_mentions(decoded, res):
+            hits.append((origin[start], 0, origin[end - 1] + 1, parts))
+    for start, end, parts in _text_mentions(line, res):
+        hits.append((start, 1, end, parts))
     hits.sort(key=lambda h: (h[0], h[1]))
     out: List[Tuple[int, dict]] = []
     kept_end = -1
