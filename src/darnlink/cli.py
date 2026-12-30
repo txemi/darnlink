@@ -573,9 +573,10 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     parser.add_argument("--links-to", metavar="OWNER/REPO", default=None,
                         help="list every web link in the .md files of the tree to OWNER/REPO on a "
                              "--forgejo server (owner and repo compared case-insensitively), as JSON "
-                             "on stdout: {repo, hosts, links: [{file, line, url, kind, ref?, path?}], "
-                             "out_of_root_links, unreadable_files: [{file, reason}], "
-                             "unparsed_mentions: [{file, line, text}]}, sorted by file then line "
+                             "on stdout: {repo, hosts, links: [{file, line, kind, ref?, path?, url, "
+                             "had_userinfo, had_query, had_fragment}], out_of_root_links, "
+                             "unreadable_files: [{file, reason}], unparsed_mentions: [the same "
+                             "fields plus column]}, sorted by file then line "
                              "(the line of the URL). kind is file, pull, commit, issue or other; ref "
                              "and path are given when the URL states them. Every file of the tree, "
                              "not only .md, is also searched as normalised text for the repository on "
@@ -583,8 +584,11 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "not matched by a listed link with the same URL on the same line goes "
                              "to unparsed_mentions, and a file or directory that could not be read to "
                              "unreadable_files. A consumer must treat a non-empty unparsed_mentions or "
-                             "unreadable_files as NOT FULLY MEASURED. Userinfo and credential-looking "
-                             "values are masked as *** in url and text. Out of scope, and only this: "
+                             "unreadable_files as NOT FULLY MEASURED. The output never contains raw "
+                             "input text: url is rebuilt as scheme://host[:port]/owner/repo[/rest], "
+                             "without userinfo, query or fragment (the had_* flags say one was "
+                             "there), and a credential-looking segment of ref, path, url or a file "
+                             "name is printed as ***. Out of scope, and only this: "
                              "directories named .git, node_modules, .venv, __pycache__, _build, .tox, "
                              "dist or build; directories matching --exclude; --ignore-block regions; "
                              "file or directory symlinks out of the root (listed in out_of_root_links) "
@@ -890,33 +894,40 @@ def _run_links_to(root: Path, args) -> int:
     scan = find_links_to_repo(root, forgejo, repo, tuple(args.ignore_block), excludes,
                               include_mermaid=args.include_mermaid, out_of_root=out_of_root)
 
+    from .weblinks import mask_path
+
+    # Nothing below echoes raw input text: items are rebuilt from parsed parts, and every path
+    # (a file name is input too) has its credential-looking segments masked.
     def rel(p: Path) -> str:
         try:
-            return p.relative_to(root).as_posix()
+            return mask_path(p.relative_to(root).as_posix())
         except ValueError:
-            return str(p)
+            return mask_path(str(p))
 
-    rows = []
-    for link in scan.links:
-        row = {"file": rel(link.file), "line": link.line, "url": link.url, "kind": link.kind}
-        if link.ref is not None:
-            row["ref"] = link.ref
-        if link.path is not None:
-            row["path"] = link.path
-        rows.append((row["file"], link.line, link.start, row))
-    rows.sort(key=lambda r: r[:3])
+    def item(r, with_column: bool) -> dict:
+        row = {"file": rel(r.file), "line": r.line}
+        if with_column:
+            row["column"] = r.column
+        row["kind"] = r.kind
+        if r.ref is not None:
+            row["ref"] = r.ref
+        if r.path is not None:
+            row["path"] = r.path
+        row.update({"url": r.url, "had_userinfo": r.had_userinfo, "had_query": r.had_query,
+                    "had_fragment": r.had_fragment})
+        return row
+
     print(json.dumps({
         "repo": repo,
         "hosts": [name for server in forgejo for name in server.all_names],
-        "links": [r[3] for r in rows],
+        "links": [item(r, False) for r in scan.links],
         # Never silent (Constitution II): a symlink out of the root was not read, so its links are
         # not in the list.
-        "out_of_root_links": [str(p_) for p_ in out_of_root],
+        "out_of_root_links": [mask_path(str(p_)) for p_ in out_of_root],
         # These two say the list may be incomplete: a consumer must read either one, non-empty, as
         # "not fully measured". The run still exits 0, because the list itself was made.
         "unreadable_files": [{"file": rel(f), "reason": why} for f, why in scan.unreadable_files],
-        "unparsed_mentions": [{"file": rel(f), "line": n, "text": t}
-                              for f, n, t in scan.unparsed_mentions],
+        "unparsed_mentions": [item(r, True) for r in scan.unparsed_mentions],
     }, indent=2))
     return 0
 

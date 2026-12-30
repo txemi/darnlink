@@ -81,7 +81,9 @@ def test_lists_and_classifies_every_kind(tmp_path, capsys):
         ("docs/a.md", 15, "issue", None, None),
     ]
     # The URL is reported verbatim, fragment included: it is what a rewrite has to find.
-    assert out["links"][1]["url"] == f"{R}/src/branch/main/docs/guide.md#intro"
+    # The URL is rebuilt from its parts: no query or fragment, and a flag says one was there.
+    assert out["links"][1]["url"] == f"{R}/src/branch/main/docs/guide.md"
+    assert out["links"][1]["had_fragment"] is True and out["links"][1]["had_query"] is False
     # Absent, not null: `ref` and `path` appear only when the URL states them.
     assert "ref" not in out["links"][5] and "path" not in out["links"][5]
 
@@ -260,7 +262,7 @@ def test_every_mention_is_listed_or_unparsed(tmp_path, capsys, text):
     out = _scan(tmp_path, capsys)
     assert out["links"] or out["unparsed_mentions"], out
     for m in out["unparsed_mentions"]:
-        assert "acme/handbook" in m["text"].lower() and len(m["text"]) <= 200
+        assert "acme/handbook" in m["url"].lower() and "text" not in m
 
 
 def test_listed_links_are_not_repeated_as_mentions(tmp_path, capsys):
@@ -292,7 +294,7 @@ def test_a_different_url_in_the_link_text_is_still_a_mention(tmp_path, capsys):
     _w(tmp_path / "a.md", f"[see {R}/src/branch/main/a.md]({R}/issues/1)\n")
     out = _scan(tmp_path, capsys)
     assert [x["kind"] for x in out["links"]] == ["issue"]
-    assert len(out["unparsed_mentions"]) == 1 and "/src/branch/main/a.md" in out["unparsed_mentions"][0]["text"]
+    assert [(m["kind"], m["ref"], m["path"]) for m in out["unparsed_mentions"]] == [("file", "main", "a.md")]
 
 
 def test_mentions_respect_excludes_and_ignore_blocks_but_not_other_repos(tmp_path, capsys):
@@ -304,11 +306,11 @@ def test_mentions_respect_excludes_and_ignore_blocks_but_not_other_repos(tmp_pat
     assert out["unparsed_mentions"] == [] and out["links"] == []
 
 
-def test_mention_text_is_capped(tmp_path, capsys):
-    _w(tmp_path / "a.md", "x" * 500 + f" {R} " + "y" * 500 + "\n")
+def test_mention_shape_has_a_column_and_no_raw_text(tmp_path, capsys):
+    _w(tmp_path / "a.md", "x" * 500 + f" {R}/pulls/4?x=1#y " + "y" * 500 + "\n")
     m = _scan(tmp_path, capsys)["unparsed_mentions"]
-    assert len(m) == 1 and m[0]["line"] == 1
-    assert len(m[0]["text"]) <= 200 and R in m[0]["text"]
+    assert m == [{"file": "a.md", "line": 1, "column": 502, "kind": "pull", "url": f"{R}/pulls/4",
+                  "had_userinfo": False, "had_query": True, "had_fragment": True}]
 
 
 # --- Round 3: same-line, same-URL accounting; normalised search; every file; unreadable directories ---
@@ -322,7 +324,7 @@ def test_mention_text_is_capped(tmp_path, capsys):
 def test_a_listed_link_accounts_only_for_its_own_url(tmp_path, capsys, text):
     _w(tmp_path / "a.md", text + "\n")
     out = _scan(tmp_path, capsys)
-    assert [m["text"] for m in out["unparsed_mentions"] if "/src/branch/main/a.md" in m["text"]]
+    assert [m for m in out["unparsed_mentions"] if m["url"] == f"{R}/src/branch/main/a.md"]
 
 
 @pytest.mark.parametrize("text", [
@@ -447,7 +449,7 @@ def test_no_credential_is_ever_printed(tmp_path, capsys, name, text):
     printed = json.dumps(out)
     assert out["links"] or out["unparsed_mentions"], out
     assert SECRET not in printed and SECRET.replace("0", "%30") not in printed
-    assert "***" in printed
+    assert '"text"' not in printed
 
 
 def test_utf16_without_bom_is_unreadable_when_it_holds_the_host(tmp_path, capsys):
@@ -485,3 +487,52 @@ def test_directory_symlink_out_of_root_is_named(tmp_path, capsys):
     plain: list = []
     list(iter_markdown_files(root, out_of_root=plain))
     assert plain == []
+
+
+# --- Round 5: the output never echoes raw input text ---
+
+S3 = "S3CRET"
+
+
+@pytest.mark.parametrize("name, text", [
+    ("a.txt", f"https://bot%40corp.com:{S3}@forge.example.test/acme/handbook\n"),
+    ("b.sh", f"curl -u bot:{S3} {R}/raw/branch/main/a.md\n"),
+    ("c.txt", f"{R}/pulls/1?token=ab%26{S3}\n"),
+    ("d.md", f"[x](https://bot@corp.com:{S3}@forge.example.test/acme/handbook/pulls/2)\n"),
+    ("e.md", f"[x]({R}/raw/branch/main/token={S3}/a.md)\n"),
+    ("f.txt", f"{R}/src/branch/main/token%253D{S3}/a.md\n"),
+    ("g.md", f"[x]({R}/src/branch/ghp_{S3}/a.md)\n"),
+    (f"token={S3}.md", f"[x]({R}/pulls/3)\n"),
+    ("h.txt", f"https://bot@corp.com:{S3}@forge.example.test/acme/handbook/issues/5\n"),
+])
+def test_no_secret_from_any_leak_case(tmp_path, capsys, name, text):
+    _w(tmp_path / name, text)
+    out = _scan(tmp_path, capsys)
+    printed = json.dumps(out)
+    assert out["links"] or out["unparsed_mentions"], out
+    assert S3 not in printed and S3.lower() not in printed.lower()
+
+
+def test_percent_encoded_at_in_userinfo_is_not_missed(tmp_path, capsys):
+    # Decoding `%40` makes a second `@`; the raw line still holds the mention.
+    _w(tmp_path / "remote.cfg", "https://bot%40corp.com:pw@forge.example.test/acme/handbook.git\n")
+    out = _scan(tmp_path, capsys)
+    assert [(m["file"], m["url"], m["had_userinfo"]) for m in out["unparsed_mentions"]] == [
+        ("remote.cfg", R, True)]
+
+
+def test_scp_and_ssh_forms_are_rebuilt(tmp_path, capsys):
+    _w(tmp_path / "a.sh", "git@forge.example.test:acme/handbook.git\n"
+                          "ssh://git@forge.example.test:2222/acme/handbook\n")
+    urls = [m["url"] for m in _scan(tmp_path, capsys)["unparsed_mentions"]]
+    assert urls == ["ssh://forge.example.test/acme/handbook", "ssh://forge.example.test:2222/acme/handbook"]
+
+
+def test_many_mentions_on_one_line_is_linear(tmp_path, capsys):
+    import time
+    line = " ".join(f"{R}/pulls/{i}?t=%41&amp;x" for i in range(4000))
+    _w(tmp_path / "big.txt", line + "\n")
+    t0 = time.perf_counter()
+    out = _scan(tmp_path, capsys)
+    assert time.perf_counter() - t0 < 2.0
+    assert len(out["unparsed_mentions"]) == 4000

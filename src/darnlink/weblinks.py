@@ -18,6 +18,7 @@ here. No new dependencies: `urllib` (stdlib). The fetcher is injected so tests n
 """
 from __future__ import annotations
 
+import bisect
 import html
 import http.client
 import json
@@ -28,6 +29,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -1441,14 +1443,78 @@ REPO_LINK_KINDS = ("file", "pull", "commit", "issue", "other")
 
 @dataclass(frozen=True)
 class RepoLink:
-    """`web-check --links-to`: one web link, in the scanned tree, to the named repository."""
+    """`web-check --links-to`: one link to, or mention of, the named repository.
+
+    Nothing in it is raw input text: `url` is rebuilt from parsed components, and `ref` and `path`
+    have every segment that looks like a credential replaced by `***` (`_mask_segment`)."""
     file: Path
     line: int
-    url: str
+    url: str                   # `scheme://host[:port][/prefix]/owner/repo[/rest]`, rebuilt
     kind: str                  # one of REPO_LINK_KINDS
     ref: Optional[str] = None  # `file`: the branch, tag or commit; `commit`: the commit id
     path: Optional[str] = None  # `file`: the repo-relative path, percent-DECODED; None = the repo root
-    start: int = 0             # offset of the link in its file; orders two links on one line
+    start: int = 0             # offset in its file; orders two items on one line
+    column: int = 0            # 1-based column of the URL in its line
+    had_userinfo: bool = False
+    had_query: bool = False
+    had_fragment: bool = False
+
+
+#: What makes a path segment (or a file name) look like a credential, so it is never printed:
+#: `key=value` / `key:value` for the usual secret names, the token prefixes of the usual forges,
+#: and anything holding `@` (userinfo).
+_CREDENTIAL_SEGMENT_RES = (
+    re.compile(r"(?i)(?:token|passw|pwd|secret|api[_-]?key|access[_-]?key|credential|authoriz|bearer|"
+               r"private[_-]?key|session)[\w.-]*\s*[=:]"),
+    re.compile(r"(?i)(?:^|[^A-Za-z0-9])(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat|gldt|glptt|xox[abprs])[-_]"),
+    re.compile(r"@"),
+)
+
+
+def _fully_unquote(text: str, rounds: int = 5) -> str:
+    """Percent-decoding until it changes nothing (bounded), so a double-encoded `%253D` is judged
+    as the `=` it stands for."""
+    for _ in range(rounds):
+        decoded = unquote(text)
+        if decoded == text:
+            break
+        text = decoded
+    return text
+
+
+def _mask_segment(segment: str) -> str:
+    """`***` when a segment, fully decoded, looks like a credential; the segment otherwise."""
+    plain = _fully_unquote(segment)
+    if any(rx.search(plain) or rx.search(segment) for rx in _CREDENTIAL_SEGMENT_RES):
+        return "***"
+    return segment
+
+
+def mask_path(value: Optional[str]) -> Optional[str]:
+    """A `/`-separated value (a ref, a repo path, a file path) with each credential-looking
+    segment replaced by `***`."""
+    if value is None:
+        return None
+    return "/".join(_mask_segment(seg) for seg in value.split("/"))
+
+
+#: Schemes `url` keeps; any other is dropped and the URL is written protocol-relative (`//host…`).
+_KNOWN_SCHEMES = frozenset({"http", "https", "ssh", "git", "git+ssh", "ssh+git"})
+
+
+def _rebuild_url(scheme: Optional[str], host: str, port: Optional[str], prefix: str, owner: str,
+                 name: str, rest: str) -> str:
+    """`scheme://host[:port][/prefix]/owner/repo[/rest]` from parsed parts: no userinfo, no query,
+    no fragment, and each rest segment fully decoded, masked if it looks like a credential and
+    quoted again."""
+    scheme = (scheme or "").lower()
+    head = f"{scheme}://" if scheme in _KNOWN_SCHEMES else "//"
+    netloc = host.lower() + (f":{int(port)}" if port else "")
+    prefix = re.sub(r"/{2,}", "/", prefix or "").rstrip("/")
+    segments = [seg for seg in re.sub(r"/{2,}", "/", rest or "").split("/") if seg]
+    tail = "".join("/" + urllib.parse.quote(_mask_segment(_fully_unquote(seg)), safe="!$&'()*+,;=:-._~")
+                   for seg in segments)
+    return f"{head}{netloc}{prefix}/{owner}/{name}{tail}"
 
 
 def _repo_link_kind(segments: List[str]) -> Tuple[str, Optional[str], Optional[str]]:
@@ -1480,19 +1546,15 @@ def _repo_link_kind(segments: List[str]) -> Tuple[str, Optional[str], Optional[s
     return "other", None, None
 
 
-def classify_repo_link(url: str, forgejo: Sequence[ForgejoServer], repo: str
-                       ) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
-    """`(kind, ref, path)` when `url` names `repo` (`owner/repo`, compared case-insensitively, ASCII
-    only) on one of the declared `forgejo` servers, else None. Recognised under every declared name,
-    match-only ones too. Pure; no network.
-
-    Read leniently, because this only RECOGNISES a link and a missed one is the costly mistake: a
-    raw non-ASCII path, a space (a `<…>` destination), userinfo (`https://git@host/…`) and a `.git`
-    suffix on the repository segment, with or without a path after it, are all accepted."""
+def _link_parts(url: str, forgejo: Sequence[ForgejoServer], repo: str) -> Optional[dict]:
+    """The parsed parts of a link `url` naming `repo` (`owner/repo`, case-insensitive, ASCII only) on
+    a declared server, or None. Read leniently, because a missed link is the costly mistake: a raw
+    non-ASCII path, a space (a `<…>` destination), userinfo (also with two `@`), repeated slashes
+    and a `.git` suffix on the repository segment, with or without a path after it."""
     url = url.strip()
     wanted = repo.lower()
-    for _server, path in _forgejo_paths(url, forgejo, lenient=True):
-        path = re.sub(r"/{2,}", "/", path)  # `host//o/r` names the same page as `host/o/r`
+    for _server, below in _forgejo_paths(url, forgejo, lenient=True):
+        path = re.sub(r"/{2,}", "/", below)  # `host//o/r` names the same page as `host/o/r`
         segments = path.split("/")[1:]  # the path starts with `/`
         while segments and not segments[-1]:
             segments.pop()  # a trailing slash names the same page
@@ -1507,8 +1569,24 @@ def classify_repo_link(url: str, forgejo: Sequence[ForgejoServer], repo: str
             return None
         if f"{owner}/{name}".lower() != wanted:
             return None  # the most specific reading names another repository: not this one
-        return _repo_link_kind(segments[2:])
+        sp = urllib.parse.urlsplit(url)
+        full = urllib.parse.urlsplit(url).path
+        prefix = full[:len(full) - len(below)] if full.endswith(below) else ""
+        before_fragment = url.split("#", 1)[0]
+        return {"scheme": sp.scheme, "host": sp.hostname or "", "port": str(sp.port) if sp.port else None,
+                "prefix": prefix, "owner": owner, "name": name, "segments": segments[2:],
+                "had_userinfo": "@" in sp.netloc, "had_query": "?" in before_fragment,
+                "had_fragment": "#" in url}
     return None
+
+
+def classify_repo_link(url: str, forgejo: Sequence[ForgejoServer], repo: str
+                       ) -> Optional[Tuple[str, Optional[str], Optional[str]]]:
+    """`(kind, ref, path)` when `url` names `repo` on one of the declared `forgejo` servers, else
+    None (see `_link_parts`). Recognised under every declared name, match-only ones too. Pure; no
+    network. `ref` and `path` are NOT masked here; `find_links_to_repo` masks what it reports."""
+    parts = _link_parts(url, forgejo, repo)
+    return None if parts is None else _repo_link_kind(parts["segments"])
 
 
 @dataclass
@@ -1518,104 +1596,133 @@ class RepoLinksScan:
     links: List[RepoLink]
     #: `(path, reason)`: a file or directory whose content is unknown (see `find_links_to_repo`).
     unreadable_files: List[Tuple[Path, str]]
-    #: `(file, line, text)`: a mention of the repository that no listed link on its line accounts for.
-    unparsed_mentions: List[Tuple[Path, int, str]]
+    #: A mention of the repository that no listed link on its line accounts for, in the shape of a link.
+    unparsed_mentions: List[RepoLink]
 
 
-#: How much of a line `unparsed_mentions` quotes.
-MENTION_TEXT_MAX = 200
 #: A file larger than this is not decoded: its raw bytes are only searched for a declared host.
 SCAN_MAX_BYTES = 64 * 1024 * 1024
 
-#: A CommonMark backslash escape: a backslash before ASCII punctuation.
-_BACKSLASH_ESCAPE_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
+#: One decoding step of the safety net: a CommonMark backslash escape, an HTML entity, or a run of
+#: percent-escapes (decoded together, so a multi-byte UTF-8 character comes out whole).
+_DECODE_TOKEN_RE = re.compile(r"\\([!-/:-@\[-`{-~])|&(?:#[0-9]{1,7}|#[xX][0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});?"
+                              r"|(?:%[0-9A-Fa-f]{2})+")
 #: Trailing characters that end a sentence or close emphasis, never part of what a URL names.
 _MENTION_TRAILER = "_*~.,;:!?"
 
 
-def _normalise_text(text: str) -> str:
-    """The copy of a line (or of a destination) the safety net searches: backslash escapes removed,
-    HTML entities decoded, percent-encoding decoded. Lines and destinations go through the SAME
-    function, so a listed link and its mention compare equal."""
-    return unquote(html.unescape(_BACKSLASH_ESCAPE_RE.sub(r"\1", text)))
+def _decode_line(line: str) -> Tuple[str, List[int]]:
+    """The decoded copy of a line the safety net also searches, and for each of its characters the
+    offset in `line` it came from. Backslash escapes, HTML entities and percent-encoding, repeated
+    (at most three passes) so `&#37;40` ends as `@`. Linear in the length of the line."""
+    text, origin = line, list(range(len(line)))
+    for _ in range(3):
+        if not _DECODE_TOKEN_RE.search(text):
+            break
+        out: List[str] = []
+        omap: List[int] = []
+        pos = 0
+        for m in _DECODE_TOKEN_RE.finditer(text):
+            a, b = m.span()
+            out.append(text[pos:a])
+            omap.extend(origin[pos:a])
+            token = m.group(0)
+            if m.group(1) is not None:
+                rep = m.group(1)
+            elif token[0] == "&":
+                rep = html.unescape(token)
+            else:
+                rep = unquote(token)
+            out.append(rep)
+            omap.extend([origin[a]] * len(rep))
+            pos = b
+        out.append(text[pos:])
+        omap.extend(origin[pos:])
+        decoded = "".join(out)
+        if decoded == text:
+            break
+        text, origin = decoded, omap
+    return text, origin
 
 
 def _repo_mention_res(forgejo: Sequence[ForgejoServer], repo: str) -> List["re.Pattern"]:
     """The plain-text safety net of `--links-to`, for every declared host and case-insensitive:
     `[scheme:]//[userinfo@]host[:port][/prefix]/owner/repo[.git][/rest]` (http, https, ssh, a
-    protocol-relative `//host`, anything with a scheme) and the scp-like `user@host:owner/repo`.
-    `_`, `*` and `~` right after the repository name are delimiters (emphasis), not part of it, so
-    `_https://host/o/r_` is found and `o/r_x` is not `o/r`."""
+    protocol-relative `//host`, anything with a scheme; userinfo may itself hold `@`) and the
+    scp-like `user@host:owner/repo`. Repeated slashes are accepted; `_`, `*` and `~` right after the
+    repository name are delimiters (emphasis), so `_https://host/o/r_` is found and `o/r_x` is not
+    `o/r`. Every repetition is bounded, so a line costs linear time."""
     owner, name = repo.split("/", 1)
     hosts = sorted({h for s in forgejo for h in s.hostnames() if h}, key=len, reverse=True)
     prefixes = sorted({urllib.parse.urlsplit(b).path for s in forgejo for b in s.all_names} - {""},
                       key=len, reverse=True)
     host_alt = "|".join(re.escape(h) for h in hosts)
-    # Repeated slashes after the host (`host//o/r`) name the same page: every separator is `/+`.
-    pre = ("(?:" + "|".join(re.escape(p).replace("/", "/+") for p in prefixes) + ")?"
+    pre = ("(?P<prefix>" + "|".join(re.escape(p).replace("/", "/+") for p in prefixes) + ")?"
            if prefixes else "")
     end = r"(?:\.git)?(?![A-Za-z0-9-]|\.[A-Za-z0-9_-]|[_*~]+[A-Za-z0-9])"
-    rest = r"(?P<rest>/[^\s<>\"'`()\[\]{}|\\^]*)?"
-    target = rf"(?P<owner>{re.escape(owner)})/+(?P<repo>{re.escape(name)}){end}{rest}"
-    return [
-        re.compile(rf"(?<![A-Za-z0-9+.-])(?:[A-Za-z][A-Za-z0-9+.-]*:)?//(?:[^\s/@<>\"'`]*@)?"
-                   rf"(?P<host>{host_alt})(?::\d+)?{pre}/+{target}", re.IGNORECASE),
-        re.compile(rf"(?<![A-Za-z0-9.-])[A-Za-z0-9._-]+@(?P<host>{host_alt}):/*{target}", re.IGNORECASE),
-    ]
+    rest = r"(?P<rest>/[^\s<>\"'`()\[\]{}|\\^]{0,4096})?"
+    target = "(?P<owner>" + re.escape(owner) + ")/+(?P<repo>" + re.escape(name) + ")" + end + rest
+    url_form = (r"(?<![A-Za-z0-9+.-])(?:(?P<scheme>[A-Za-z][A-Za-z0-9+.-]{0,15}):)?//"
+                r"(?P<userinfo>[^\s/<>\"'`]{0,256}@)?(?P<host>" + host_alt + r")(?::(?P<port>\d{1,5}))?"
+                + pre + "/+" + target)
+    scp_form = (r"(?<![A-Za-z0-9.@%+-])(?P<userinfo>[^\s/@<>\"'`:]{1,256}@)(?P<host>" + host_alt + r"):/*"
+                + target)
+    return [re.compile(url_form, re.IGNORECASE), re.compile(scp_form, re.IGNORECASE)]
 
 
-def _mention_key(m: "re.Match") -> Tuple[str, str, str, str]:
-    """A mention, normalised for comparison: host without scheme, port or userinfo; owner; repo
-    without `.git`; and the rest of the path without query, fragment, trailing slash or trailing
-    punctuation. All lowercased."""
-    rest = re.split(r"[?#]", m["rest"] or "", maxsplit=1)[0].rstrip(_MENTION_TRAILER)
-    rest = re.sub(r"/{2,}", "/", rest).rstrip("/")
-    return (m["host"].lower(), m["owner"].lower(), m["repo"].lower(), rest.lower())
+def _mention_parts(m: "re.Match", scp: bool) -> dict:
+    """A safety-net match -> the same parts `_link_parts` gives, plus its comparison key: host
+    without scheme, port or userinfo; owner; repo without `.git`; and the rest of the path without
+    query, fragment, trailing slash or trailing punctuation, fully decoded. All lowercased."""
+    g = m.groupdict()
+    rest = g.get("rest") or ""
+    before_fragment, hash_mark, _ = rest.partition("#")
+    path_part, question, _ = before_fragment.partition("?")
+    if not hash_mark and not question:
+        path_part = path_part.rstrip(_MENTION_TRAILER)
+    path_part = re.sub(r"/{2,}", "/", path_part)
+    segments = [seg for seg in path_part.split("/") if seg]
+    key = (g["host"].lower(), g["owner"].lower(), g["repo"].lower(),
+           _fully_unquote(path_part).rstrip("/").lower())
+    return {"scheme": "ssh" if scp else g.get("scheme"), "host": g["host"], "port": g.get("port"),
+            "prefix": g.get("prefix") or "", "owner": g["owner"], "name": g["repo"],
+            "segments": segments, "had_userinfo": bool(g.get("userinfo")),
+            "had_query": bool(question), "had_fragment": bool(hash_mark), "key": key}
 
 
-def _mentions(text: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, Tuple[str, str, str, str]]]:
-    """`(column, key)` of every mention in an already normalised text, left to right."""
-    out = []
-    for rx in res:
-        out += [(m.start(), _mention_key(m)) for m in rx.finditer(text)]
-    return sorted(out)
+def _line_mentions(line: str, res: Sequence["re.Pattern"]) -> List[Tuple[int, dict]]:
+    """`(column, parts)` of every mention in `line`, left to right: the union of what the raw line
+    and its decoded copy hold, one per place in the raw line (an overlap is the same mention, and the
+    decoded reading wins). Columns are 0-based offsets in the raw line."""
+    hits = []  # (raw start, preference, raw end, parts)
+    if _DECODE_TOKEN_RE.search(line):
+        decoded, origin = _decode_line(line)
+        for i, rx in enumerate(res):
+            for m in rx.finditer(decoded):
+                hits.append((origin[m.start()], 0, origin[m.end() - 1] + 1, _mention_parts(m, i == 1)))
+    for i, rx in enumerate(res):
+        for m in rx.finditer(line):
+            hits.append((m.start(), 1, m.end(), _mention_parts(m, i == 1)))
+    hits.sort(key=lambda h: (h[0], h[1]))
+    out: List[Tuple[int, dict]] = []
+    kept_end = -1
+    for start, _pref, end, parts in hits:
+        if start < kept_end:
+            continue
+        out.append((start, parts))
+        kept_end = end
+    return out
 
 
-def _quote_line(line: str, column: int) -> str:
-    text = line.rstrip("\r")
-    if len(text) > MENTION_TEXT_MAX:
-        begin = max(0, min(column - 40, len(text) - MENTION_TEXT_MAX))
-        text = text[begin:begin + MENTION_TEXT_MAX]
-    return text.strip()
-
-
-#: Userinfo in a URL (`user:pass@`, `token@`), after the `//` of a scheme or a protocol-relative URL.
-_URL_USERINFO_RE = re.compile(r"(?<=//)[^\s/@<>\"'`]+@")
-#: The user of an scp-like remote (`user@host:owner/repo`); a token can sit there as well.
-_SCP_USER_RE = re.compile(r"(?<![\w/.@-])[^\s/@<>\"'`:]+@(?=[A-Za-z0-9.-]+:)")
-#: What looks like a credential in a quoted line: `key=value` / `key: value` for the usual names,
-#: an `Authorization:` header, a bearer token, and the token prefixes of the usual forges.
-_CREDENTIAL_RES = (
-    re.compile(r"(?i)(\b(?:authorization|proxy-authorization)\s*[:=]\s*).+"),
-    re.compile(r"(?i)(\bbearer\s+)[^\s\"'`]+"),
-    re.compile(r"(?i)(\b[\w.-]*(?:token|password|passwd|pwd|secret|api[_-]?key|access[_-]?key|credential)"
-               r"[\w.-]*[\"']?\s*[:=]\s*[\"']?)[^\s\"'`,;&]+"),
-    re.compile(r"(\b(?:ghp|gho|ghu|ghs|ghr|github_pat|glpat|gldt|glptt|xox[abprs])[-_])[A-Za-z0-9_-]+"),
-)
-
-
-def redact_userinfo(url: str) -> str:
-    """A URL with any userinfo (`user:pass@`, `token@`) replaced by `***@`."""
-    return _URL_USERINFO_RE.sub("***@", url)
-
-
-def redact_text(text: str) -> str:
-    """A quoted line with userinfo and anything that looks like a credential replaced by `***`.
-    Over-redacting a harmless word costs nothing; printing a token is a leak."""
-    text = _SCP_USER_RE.sub("***@", redact_userinfo(text))
-    for rx in _CREDENTIAL_RES:
-        text = rx.sub(lambda m: m.group(1) + "***", text)
-    return text
+def _record(f: Path, line: int, column: int, start: int, parts: dict) -> RepoLink:
+    """A `RepoLink` built only from parsed parts: nothing in it is raw input text."""
+    kind, ref, path = _repo_link_kind(parts["segments"])
+    return RepoLink(
+        f, line,
+        _rebuild_url(parts["scheme"], parts["host"], parts["port"], parts["prefix"], parts["owner"],
+                     parts["name"], "/".join(parts["segments"])),
+        kind, mask_path(ref), mask_path(path), start, column,
+        parts["had_userinfo"], parts["had_query"], parts["had_fragment"])
 
 
 def _read_bytes(path: Path) -> bytes:
@@ -1651,7 +1758,8 @@ def find_links_to_repo(
     out_of_root: Optional[List[Path]] = None,
 ) -> RepoLinksScan:
     """`web-check --links-to`: every web link in the tree to `repo` on a declared server, plus what
-    may be missing from that list. Offline; never fetches.
+    may be missing from that list. Offline; never fetches. **Nothing it returns is raw input text**:
+    each item is rebuilt from parsed parts (`_record`).
 
     **Links** come from `.md` files only: the links `web-check` reads (`find_web_links`, with
     `--include-mermaid` adding a diagram's `click` destinations) plus Markdown reference
@@ -1659,16 +1767,17 @@ def find_links_to_repo(
     A destination is read after removing backslash escapes and decoding HTML entities, as
     CommonMark does. The file-level opt-outs are NOT a reason to leave a link out.
 
-    **The safety net** searches EVERY file the walk sees (same excludes), as text, line by line on a
-    normalised copy (`_normalise_text`), for every mention of the repository on a declared host
-    (`_repo_mention_res`), skipping only `--ignore-block` regions. A mention counts as accounted for
-    only when a listed link on the SAME line has the same normalised URL, occurrence for occurrence;
-    every other one, and every mention in a non-`.md` file, goes to `unparsed_mentions`.
+    **The safety net** searches EVERY file the walk sees (same excludes), line by line, both the raw
+    line and its decoded copy (`_line_mentions`), for every mention of the repository on a declared
+    host (`_repo_mention_res`), skipping only `--ignore-block` regions. A mention counts as
+    accounted for only when a listed link on the SAME line has the same normalised URL, occurrence
+    for occurrence (a link whose text shows its own destination accounts for both); every other
+    one, and every mention in a non-`.md` file, goes to `unparsed_mentions`.
 
     **Unreadable**: a file that cannot be opened, a directory the walk cannot list, and a file that
-    is not UTF-8 (or is over `SCAN_MAX_BYTES`) when its raw bytes carry a declared host. A
-    non-UTF-8 file without one cannot mention the repository in any encoding this checks (ASCII,
-    UTF-8, UTF-16), so it is skipped silently: binaries do not flood the list."""
+    is not UTF-8, holds NUL bytes, or is over `SCAN_MAX_BYTES`, when its raw bytes carry a declared
+    host. Without one it cannot mention the repository in any encoding this checks (ASCII, UTF-8,
+    UTF-16), so it is skipped silently: binaries do not flood the list."""
     from .frontmatter_index import iter_markdown_files, DEFAULT_EXCLUDES
 
     scan = RepoLinksScan([], [], [])
@@ -1706,8 +1815,13 @@ def find_links_to_repo(
             if _host_in_bytes(f, hosts):
                 scan.unreadable_files.append((f, f"contains NUL bytes (byte {content.index(chr(0))})"))
             continue
+        line_starts = [0] + [m.end() for m in re.finditer("\n", content)]
+
+        def line_of(offset: int) -> int:
+            return bisect.bisect_right(line_starts, offset)
+
         blocks = ignored_spans(content, block_markers)
-        listed: Dict[int, List[Tuple[str, str, str, str]]] = {}
+        listed: Dict[int, Counter] = {}
         if f.suffix.lower() == ".md":
             candidates = []  # (href, offset of the href in the file, offset of the link)
             for href, start, span, *_ in _self_link_candidates(content, blocks + code_spans(content),
@@ -1717,46 +1831,43 @@ def find_links_to_repo(
             if include_mermaid:
                 candidates += [(w.href, w.start, w.start) for w in find_mermaid_web_links(content, blocks)]
             for href, at, start in candidates:
-                hit = classify_repo_link(_BACKSLASH_ESCAPE_RE.sub(r"\1", html.unescape(href)), forgejo, repo)
-                if hit is None:
+                parts = _link_parts(_BACKSLASH_ESCAPE_RE.sub(r"\1", html.unescape(href)), forgejo, repo)
+                if parts is None:
                     continue
-                kind, ref, path = hit
-                line = content.count("\n", 0, at) + 1
-                scan.links.append(RepoLink(f, line, redact_text(href.strip()), kind, ref, path, at))
-                keys = _mentions(_normalise_text(href.strip()), res)
-                if keys:
-                    key = keys[0][1]
-                    listed.setdefault(line, []).append(key)
-                    # `[https://h/o/r](https://h/o/r)`: the link text SHOWING its own destination is
-                    # part of the same link, so it accounts for that occurrence too. A different URL
-                    # in the text is still a mention of its own.
-                    first = content.count("\n", 0, start) + 1
-                    for i, part in enumerate(content[start:at].split("\n")):
-                        same = sum(1 for _, k in _mentions(_normalise_text(part), res) if k == key)
-                        listed.setdefault(first + i, []).extend([key] * same)
-        offset = 0
-        for number, line in enumerate(content.split("\n"), start=1):
-            line_start, offset = offset, offset + len(line) + 1
-            normalised = _normalise_text(line)
-            found = _mentions(normalised, res)
-            if not found:
-                continue
-            spare = list(listed.get(number, []))
-            for column, key in found:
-                if _in_spans(line_start + min(column, len(line)), blocks):
+                line = line_of(at)
+                scan.links.append(_record(f, line, at - line_starts[line - 1] + 1, at, parts))
+                found = _line_mentions(href.strip(), res)
+                if not found:
                     continue
-                if key in spare:
-                    spare.remove(key)  # one listed link accounts for one occurrence
+                key = found[0][1]["key"]
+                listed.setdefault(line, Counter())[key] += 1
+                # `[https://h/o/r](https://h/o/r)`: the link text SHOWING its own destination is
+                # part of the same link, so it accounts for that occurrence too. A different URL
+                # in the text is still a mention of its own.
+                first = line_of(start)
+                for i, part in enumerate(content[start:at].split("\n")):
+                    same = sum(1 for _, p in _line_mentions(part, res) if p["key"] == key)
+                    if same:
+                        listed.setdefault(first + i, Counter())[key] += same
+        for number, line_start in enumerate(line_starts, start=1):
+            end = line_starts[number] - 1 if number < len(line_starts) else len(content)
+            text = content[line_start:end]
+            for column, parts in _line_mentions(text, res):
+                if _in_spans(line_start + column, blocks):
                     continue
-                # Redacted BEFORE the line is cut to its window, so a cut can never leave half a
-                # token outside a pattern's reach.
-                safe = redact_text(normalised)
-                scan.unparsed_mentions.append(
-                    (f, number, _quote_line(safe, len(redact_text(normalised[:column])))))
+                seen = listed.get(number)
+                if seen is not None and seen[parts["key"]] > 0:
+                    seen[parts["key"]] -= 1  # one listed link accounts for one occurrence
+                    continue
+                scan.unparsed_mentions.append(_record(f, number, column + 1, line_start + column, parts))
     scan.links.sort(key=lambda r: (str(r.file), r.line, r.start))
-    scan.unparsed_mentions.sort(key=lambda m: (str(m[0]), m[1]))
+    scan.unparsed_mentions.sort(key=lambda r: (str(r.file), r.line, r.start))
     scan.unreadable_files.sort(key=lambda u: str(u[0]))
     return scan
+
+
+#: A CommonMark backslash escape: a backslash before ASCII punctuation.
+_BACKSLASH_ESCAPE_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
 class RemoteAnchorChecker:

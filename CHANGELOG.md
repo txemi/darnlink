@@ -13,19 +13,22 @@ All notable changes to darnlink are documented here. The format is based on
   `web-check` reads (plus Markdown reference definitions; `--include-mermaid` adds a diagram's `click`
   destinations), with the same excludes, `--ignore-block` regions and code spans, and keeps those whose target is
   `OWNER/REPO` (case-insensitive) on a declared `--forgejo` server. It prints one JSON object
-  (`repo`, `hosts`, `links: [{file, line, url, kind, ref?, path?}]`, `out_of_root_links`,
-  `unreadable_files: [{file, reason}]`, `unparsed_mentions: [{file, line, text}]`), sorted by file then line,
+  (`repo`, `hosts`, `links: [{file, line, kind, ref?, path?, url, had_userinfo, had_query, had_fragment}]`,
+  `out_of_root_links`, `unreadable_files: [{file, reason}]`, `unparsed_mentions` with the same fields plus
+  `column`), sorted by file then line,
   where `kind` is `file`, `pull`, `commit`, `issue` or `other`. Recognition is lenient (a raw non-ASCII path, a
   `<…>` destination with a space, userinfo, `.git` before a path, a reference definition after any line, backslash
   escapes and HTML entities in the destination). As a safety net, every file the walk sees, not only `.md`, is
-  searched as normalised text (escapes, entities and percent-encoding decoded; http(s), `//host`, ssh and
+  searched as text, both raw and decoded (escapes, entities and percent-encoding; http(s), `//host`, ssh and
   `user@host:owner/repo` forms; `_`, `*`, `~` as emphasis); a mention not matched by a listed link with the same URL
   on the same line goes to `unparsed_mentions`. A file that cannot be read, a directory the walk cannot list, and a
   non-UTF-8 or oversized file whose bytes carry a declared host go to `unreadable_files`. A consumer must treat
   either key, non-empty, as "not fully measured"; the help and the README list exactly what is out of scope. Exit 0
   when the list was made, empty or not; 1 on a usage error, which includes `--links-to` without `--forgejo`, with
-  `--online`, or with any flag that only means something online. Nothing it prints carries a credential: userinfo
-  and credential-looking values are masked as `***` in `url` and `text`. Plain `web-check` keeps its strict URL
+  `--online`, or with any flag that only means something online. **The output never contains raw input text:**
+  `url` is rebuilt from parsed parts as `scheme://host[:port]/owner/repo[/rest]`, never with userinfo, query or
+  fragment (the `had_userinfo`, `had_query` and `had_fragment` flags say one was there), and a segment of `ref`,
+  `path`, `url` or a file name that looks like a credential is printed as `***`. Plain `web-check` keeps its strict URL
   reading and its walk.
 
 ## [0.46.0] — 2026-12-29

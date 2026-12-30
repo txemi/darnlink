@@ -201,13 +201,17 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
   "repo": "owner/repo",
   "hosts": ["https://forge.example.org"],
   "links": [
-    {"file": "docs/a.md", "line": 3, "url": "https://forge.example.org/owner/repo/src/branch/main/docs/b.md",
-     "kind": "file", "ref": "main", "path": "docs/b.md"},
-    {"file": "docs/a.md", "line": 7, "url": "https://forge.example.org/owner/repo/pulls/12", "kind": "pull"}
+    {"file": "docs/a.md", "line": 3, "kind": "file", "ref": "main", "path": "docs/b.md",
+     "url": "https://forge.example.org/owner/repo/src/branch/main/docs/b.md",
+     "had_userinfo": false, "had_query": false, "had_fragment": true},
+    {"file": "docs/a.md", "line": 7, "kind": "pull", "url": "https://forge.example.org/owner/repo/pulls/12",
+     "had_userinfo": false, "had_query": false, "had_fragment": false}
   ],
   "out_of_root_links": [],
   "unreadable_files": [{"file": "notes/old.md", "reason": "not UTF-8 (byte 12)"}],
-  "unparsed_mentions": [{"file": "README.md", "line": 9, "text": "Clone <https://forge.example.org/owner/repo>"}]
+  "unparsed_mentions": [{"file": "README.md", "line": 9, "column": 8, "kind": "other",
+                         "url": "https://forge.example.org/owner/repo",
+                         "had_userinfo": false, "had_query": false, "had_fragment": false}]
 }
 ```
 
@@ -215,22 +219,25 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
 `unreadable_files` as "not fully measured"**; the exit code stays `0`, because the list itself was made.
 
 - **`unparsed_mentions`** comes from a second search, as text, of **every** file the walk sees (not only `.md`),
-  line by line on a normalised copy: backslash escapes removed, HTML entities and percent-encoding decoded. It finds
+  line by line, both raw and in a decoded copy (backslash escapes removed, HTML entities and percent-encoding
+  decoded), keeping one mention per place in the line. It finds
   the repository on a declared host in any of `[scheme:]//[user@]host[:port][/prefix]/owner/repo[.git]` (http,
   https, ssh, a protocol-relative `//host`) and `user@host:owner/repo`, case-insensitively, with `_`, `*` and `~`
   read as emphasis around the URL. A mention is accounted for only when a listed link on the same line has the
   same URL (host, owner, repo and the rest of the path, ignoring scheme, port, userinfo, `.git`, query and
   fragment), occurrence for occurrence; a link whose text shows its own destination (`[URL](URL)`) accounts for
-  both. Anything else is listed with its line (at most 200 characters): an
+  both. Anything else is listed, with its line, column and the same fields as a link: an
   autolink, a bare URL, HTML, a link the Markdown scanner misreads, a URL in code or in the text of a link to
   something else, and every mention in a file that is not Markdown.
 - **`unreadable_files`** names, with the reason, a file that could not be opened, a directory the walk could not
   list (`unreadable directory`), and a file that is not UTF-8 (or is over 64 MiB) when its raw bytes carry a
   declared host (ASCII or UTF-16). A non-UTF-8 file without one is skipped silently, so binaries do not flood it.
-- **Nothing printed carries a credential:** userinfo (`user:pass@`, `token@`, the user of `user@host:`) becomes
-  `***@` in `url` and `text`, and `text` (and `url`) also masks what looks like one: `token=`, `password=`,
-  `secret=`, `api_key=` and similar keys, an `Authorization:` header, a bearer token, and `ghp_`, `github_pat_`,
-  `glpat-`-style prefixes. A redacted `url` is therefore not always the exact text of the link.
+- **The output never contains raw input text.** `url` is rebuilt from the parsed parts as
+  `scheme://host[:port][/prefix]/owner/repo[/rest]` (scp and `ssh://` forms as `ssh://`, an unknown scheme as
+  `//host`), never with userinfo, query or fragment; `had_userinfo`, `had_query` and `had_fragment` say one was
+  there, so nothing is hidden silently. A segment of `ref`, `path`, `url` or a file name that looks like a
+  credential (`token=`, `password=`, `secret=`, `api_key=` and similar keys, anything with `@`, and `ghp_`,
+  `github_pat_`, `glpat-`-style prefixes), judged after full percent-decoding, is printed as `***`.
 - **Out of scope, and nothing else:** directories named by the default excludes (`.git`, `node_modules`, `.venv`,
   `__pycache__`, `_build`, `.tox`, `dist`, `build`); directories matching `--exclude`; `--ignore-block` regions;
   symlinks, to a file or to a directory, whose target is outside the scanned root (named in `out_of_root_links`)
