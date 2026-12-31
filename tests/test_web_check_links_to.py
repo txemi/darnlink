@@ -136,6 +136,7 @@ def test_match_only_names_are_recognised(tmp_path, capsys):
     ["--links-to", "acme/handbook", "--forgejo", TS, "--write"],
     ["--links-to", "acme/handbook", "--forgejo", TS, "--own", "acme"],
     ["--links-to", "acme/handbook", "--forgejo", TS, "--default-branch", "main"],
+    ["--links-to", "acme/handbook", "--forgejo", TS, "--pending-branch", "dev"],
     ["--links-to", "acme/handbook"],                         # no server declared
     ["--links-to", "acme", "--forgejo", TS],                 # not OWNER/REPO
     ["--links-to", "a/b/c", "--forgejo", TS],
