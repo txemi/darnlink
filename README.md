@@ -156,7 +156,7 @@ Subcommands, each with its own `--help`:
 |---|---|
 | `darnlink check [path]` | The gate: both axes in one report-only run. Exit `0` clean, `2` integrity (a broken robust link or invalid YAML frontmatter), `3` strict (a plain link that could be anchored and is not). Takes `--exclude`, `--ignore-block`, `--only`, `--only-from`, `--json`. |
 | `darnlink yaml-refs [root]` | *(experimental)* Checks typed `{uuid, link}` references in YAML data; `--write` fills a missing `uuid` from the target. See below. |
-| `darnlink web-check [path]` | *(experimental, opt-in)* Lists the links to other repositories; `--online` verifies and anchors them over the network (`--write`; `--forgejo URL` for a self-hosted Forgejo; `--default-branch`; `--pending-branch NAME`, repeatable, for a branch besides the default one where a 404 to a file tracked here is pending, not broken). `--own OWNER` / `--own-from-origin` make "my own destination has no `uuid`" a failure (exit `4`, budget `--own-max N`), and `--own-verifiable` also "my own destination could not be read"; `--include-mermaid` also reads a diagram's `click` destinations. |
+| `darnlink web-check [path]` | *(experimental, opt-in)* Lists the links to other repositories; `--online` verifies and anchors them over the network (`--write`; `--forgejo URL` for a self-hosted Forgejo; `--default-branch`; `--pending-branch NAME`, repeatable, for a branch besides the default one where a 404 to a file tracked here is pending, not broken). `--own OWNER` / `--own-from-origin` make "my own destination has no `uuid`" a failure (exit `4`, budget `--own-max N`), and `--own-verifiable` also "my own destination could not be read"; `--include-mermaid` also reads a diagram's `click` destinations. `--links-to OWNER/REPO` lists, offline and as JSON, the links to one repository on the `--forgejo` servers (see below). |
 | `darnlink self-links [path]` | Rewrites absolute web links that point at **this** repository (`https://<forge>/owner/repo/src/branch/<b>/<path>`, the `self_web_link` axis of `check`) into relative links. Dry-run by default; `--write` applies it. See below. |
 | `darnlink gate-config [path]` | Checks a `darnlink-gate.json` against its published schema and warns about each problem; never writes. Exit `0` even with problems, unless `--strict`. |
 
@@ -182,6 +182,95 @@ then opens the source view, or the forge is set up to render it); a `raw/` link 
 skipped (`raw-fragment`), because an iframe-rendered page does not get the fragment. A
 `<!-- web-uuid: X -->` comment right after a rewritten link becomes `<!-- uuid: X -->`. `--json` prints the list.
 It never touches the network.
+
+### List the links to one repository (`darnlink web-check --links-to`)
+
+Before a repository is moved, renamed or archived, you want to know which links in your tree point at it.
+`--links-to` lists them, with the same link reading, excludes and `--ignore-block` regions as `web-check`
+(plus Markdown reference definitions, `[id]: url`, wherever a line starts with one), on the servers you declare
+with `--forgejo`:
+
+```bash
+darnlink web-check . --links-to owner/repo --forgejo https://forge.example.org
+```
+
+`OWNER/REPO` is the repository's path on the server: letters, digits, `.`, `_` and `-`, with a trailing `.git` or
+`/` dropped (all of them: `repo.git.git/`). A URL, an scp-like `user@host:owner/repo` or an owner that is the host
+of a declared server (`host/owner`) is a usage error, not a run that finds nothing: the host goes in `--forgejo`.
+A dotted owner is otherwise accepted, since Forgejo user and organisation names may contain dots. `file` paths in the output are relative to the scanned root, also when it is given as a
+relative path such as `.`.
+
+It prints one JSON object and exits `0`, even when the list is empty (`1` on a usage error):
+
+```json
+{
+  "repo": "owner/repo",
+  "hosts": ["https://forge.example.org"],
+  "links": [
+    {"file": "docs/a.md", "line": 3, "kind": "file", "ref": "main", "path": "docs/b.md",
+     "url": "https://forge.example.org/owner/repo/src/branch/main/docs/b.md",
+     "had_userinfo": false, "had_query": false, "had_fragment": true},
+    {"file": "docs/a.md", "line": 7, "kind": "pull", "url": "https://forge.example.org/owner/repo/pulls/12",
+     "had_userinfo": false, "had_query": false, "had_fragment": false}
+  ],
+  "out_of_root_links": [],
+  "unreadable_files": [{"file": "notes/old.md", "reason": "not UTF-8 (byte 12)"}],
+  "unparsed_mentions": [{"file": "README.md", "line": 9, "column": 8, "kind": "other",
+                         "url": "https://forge.example.org/owner/repo",
+                         "had_userinfo": false, "had_query": false, "had_fragment": false}]
+}
+```
+
+**Read the last two keys before trusting the list. A consumer must treat a non-empty `unparsed_mentions` or
+`unreadable_files` as "not fully measured"**; the exit code stays `0`, because the list itself was made.
+
+- **`unparsed_mentions`** comes from a second search, as text, of **every** file the walk sees (not only `.md`),
+  line by line, both raw and in a decoded copy (backslash escapes removed, HTML entities and percent-encoding
+  decoded), keeping one mention per place in the line. It finds
+  every `host[:port][/prefix]/owner/repo[.git]` and scp-like `host:owner/repo` on a declared host,
+  case-insensitively, followed by a boundary, **whatever precedes the host**: a scheme, `//`, any userinfo and `@`
+  (with spaces, quotes, `${{ … }}`, `$(…)`, of any length), or nothing at all, so a bare `host/owner/repo` counts.
+  `owner/repo-old` and `owner/repox` are not `owner/repo`, nor is `myhost` or `x.host` the host; `_`, `*` and `~`
+  are read as emphasis around the URL. The scheme in `url` is the one written before the host (or before its
+  userinfo), `ssh` for the scp-like form, `https` otherwise. A mention is accounted for only when a listed link on the same line has the
+  same URL (host, owner, repo and the rest of the path, ignoring scheme, port, userinfo, `.git`, query and
+  fragment), occurrence for occurrence; a link whose text shows its own destination (`[URL](URL)`) accounts for
+  both. Anything else is listed, with its line, column and the same fields as a link: an
+  autolink, a bare URL, HTML, a link the Markdown scanner misreads, a URL in code or in the text of a link to
+  something else, and every mention in a file that is not Markdown.
+- **`unreadable_files`** names, with the reason, a file that could not be opened, anything that is not a regular
+  file (a FIFO, a socket, a device: `not a regular file`, never opened), a directory the walk could not
+  list (`unreadable directory`), and a file that is not UTF-8 (or is over 64 MiB) when its raw bytes carry a
+  declared host (ASCII or UTF-16). A non-UTF-8 file without one is skipped silently, so binaries do not flood it.
+- **The output never contains raw input text.** `url` is rebuilt from the parsed parts as
+  `scheme://host[:port][/prefix]/owner/repo[/rest]` (scp and `ssh://` forms as `ssh://`; no scheme, or an
+  unknown one, as `https://`), never with userinfo, query or fragment; `had_userinfo`, `had_query` and `had_fragment` say one was
+  there, so nothing is hidden silently. A segment of `ref`, `path`, `url` or a file name that looks like a
+  credential (`token=`, `password=`, `secret=`, `api_key=` and similar keys, anything with `@`, and `ghp_`,
+  `github_pat_`, `glpat-`-style prefixes), judged after full percent-decoding, is printed as `***`.
+- **Out of scope, and nothing else:** directories named by the default excludes (`.git`, `node_modules`, `.venv`,
+  `__pycache__`, `_build`, `.tox`, `dist`, `build`); directories matching `--exclude`; `--ignore-block` regions;
+  symlinks, to a file or to a directory, whose target is outside the scanned root (named in `out_of_root_links`)
+  and broken symlinks; non-UTF-8
+  files whose bytes carry no declared host. Not handled either: a declared host given as an IPv6 literal (`[::1]`), and a URL whose
+  host is split across lines by a line continuation (a trailing `\`).
+
+- **`kind`**: `file` (`src/`, `raw/`, `media/`, `blob/` or `tree/` at a ref), `pull`, `commit`, `issue`, or `other`
+  (the bare repository or its clone URL, `compare`, `wiki`, `releases`, a list such as `pulls`). `file` carries
+  `ref` and, unless it is the repository root, `path` (percent-decoded); `commit` carries its id as `ref`. A ref is
+  the one URL segment it occupies: a branch whose name holds `/` reads the rest of its name as part of the path.
+- **Matching**: owner and repo are compared case-insensitively (ASCII only), under every declared name of each
+  server, `match-only:` names included; scheme and port are part of a name, as everywhere in `web-check`. A link to
+  the same `owner/repo` on github.com or on an undeclared host is not listed. Recognition is lenient, since a missed
+  link is the costly mistake: a raw non-ASCII path, a `<…>` destination with a space, userinfo
+  (`https://git@forge.example.org/owner/repo.git`) and `.git` on the repository segment, with or without a path
+  after it. Links in files that carry
+  `<!-- darnlink-ignore-links -->` are listed: the file still carries them. `--include-mermaid` adds a diagram's
+  `click` destinations.
+- **Offline**: it never touches the network, so it refuses `--online`, and every flag that only means something
+  online (`--write`, `--own…`, `--default-branch`), with exit `1`.
+- `links` comes from `.md` files and is sorted by file, then line (the line of the URL); `file` is relative to
+  the scanned root.
 
 ### Experimental: references in YAML files (`darnlink yaml-refs`)
 

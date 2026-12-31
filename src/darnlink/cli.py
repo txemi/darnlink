@@ -505,6 +505,9 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     `--online` knowingly trades P-IV (network) and is why it is opt-in. Auth: sends $GITHUB_TOKEN when
     set (private repos); a private repo with no token is reported `web_unverifiable`, never a crash.
 
+    `--links-to OWNER/REPO` is a separate, offline mode: it lists the web links to that repository on
+    the `--forgejo` servers, classified, as JSON (`_run_links_to`), and is refused with `--online`.
+
     Exit: 0 clean/applied · 4 integrity (web_mismatch or web_not_found) · 3 anchors pending in dry-run ·
     1 usage. `web_unverifiable` is reported (never silent — Constitution II) but does not fail the exit,
     except that `--own-verifiable` (feature 021) makes an OWNED destination that could not be read a
@@ -572,6 +575,40 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "cannot see, a network failure — FAILS (exit 4) instead of being "
                              "reported unverifiable: for your own repository that is provisioning, "
                              "not an external limit. Off by default; needs an owner set")
+    parser.add_argument("--links-to", metavar="OWNER/REPO", default=None,
+                        help="list every web link in the .md files of the tree to OWNER/REPO on a "
+                             "--forgejo server (owner and repo compared case-insensitively), as JSON "
+                             "on stdout (OWNER and REPO are letters, digits, '.', '_' or '-'; a "
+                             "trailing .git or / is dropped; a URL, user@host:path or an owner "
+                             "that is a declared host is a usage error, because the host goes in "
+                             "--forgejo): {repo, hosts, links: [{file, line, kind, ref?, path?, url, "
+                             "had_userinfo, had_query, had_fragment}], out_of_root_links, "
+                             "unreadable_files: [{file, reason}], unparsed_mentions: [the same "
+                             "fields plus column]}, sorted by file then line "
+                             "(the line of the URL). kind is file, pull, commit, issue or other; ref "
+                             "and path are given when the URL states them. Every file of the tree, "
+                             "not only .md, is also searched as normalised text for the repository on "
+                             "a declared host: host[:port]/owner/repo or host:owner/repo, whatever "
+                             "precedes the host (a scheme, any userinfo, nothing); a mention "
+                             "not matched by a listed link with the same URL on the same line goes "
+                             "to unparsed_mentions, and a file or directory that could not be read, "
+                             "or a non-regular file such as a FIFO, to "
+                             "unreadable_files. A consumer must treat a non-empty unparsed_mentions or "
+                             "unreadable_files as NOT FULLY MEASURED. The output never contains raw "
+                             "input text: url is rebuilt as scheme://host[:port]/owner/repo[/rest], "
+                             "without userinfo, query or fragment (the had_* flags say one was "
+                             "there), and a credential-looking segment of ref, path, url or a file "
+                             "name is printed as ***. Out of scope, and only this: "
+                             "directories named .git, node_modules, .venv, __pycache__, _build, .tox, "
+                             "dist or build; directories matching --exclude; --ignore-block regions; "
+                             "file or directory symlinks out of the root (listed in out_of_root_links) "
+                             "and broken ones; "
+                             "non-UTF-8 files whose bytes carry no declared host; a declared host "
+                             "given as an IPv6 literal; a URL whose host is split across lines by a "
+                             "line continuation. Never touches the "
+                             "network: needs at least one --forgejo and cannot be combined with "
+                             "--online. Exit 0 when the list was made, even if empty; 1 on a usage "
+                             "error")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
@@ -579,6 +616,8 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     if not root.is_dir():
         print(f"error: not a directory: {root}", file=sys.stderr)
         return 1
+    if args.links_to is not None:
+        return _run_links_to(root, args)
     if args.write and not args.online:
         print("error: --write requires --online (there is nothing to anchor without fetching)", file=sys.stderr)
         return 1
@@ -590,7 +629,8 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
               "is decided on a fetched destination)", file=sys.stderr)
         return 1
     if args.forgejo and not args.online:
-        print("error: --forgejo requires --online (it only changes what is fetched)", file=sys.stderr)
+        print("error: --forgejo requires --online or --links-to (otherwise it changes nothing offline)",
+              file=sys.stderr)
         return 1
     from .weblinks import parse_forgejo_servers
     try:
@@ -842,6 +882,104 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
 
 
     return code
+
+
+def _run_links_to(root: Path, args) -> int:
+    """`web-check --links-to OWNER/REPO`: the web links in the tree to one repository, as JSON.
+
+    Offline by construction: it never builds a fetcher, so a run with `--online` is refused rather
+    than half-honoured, and so is every flag that only means something online. Exit 0 when the list
+    was made (an empty one included), 1 on a usage error."""
+    import re as _re
+    from .weblinks import find_links_to_repo, parse_forgejo_servers
+
+    online_only = [flag for flag, on in (("--online", args.online), ("--write", args.write),
+                                         ("--own", bool(args.own)),
+                                         ("--own-from-origin", args.own_from_origin),
+                                         ("--own-max", args.own_max is not None),
+                                         ("--own-verifiable", args.own_verifiable),
+                                         ("--default-branch", args.default_branch is not None),
+                                         ("--pending-branch", bool(args.pending_branch))) if on]
+    if online_only:
+        print(f"error: --links-to never touches the network and cannot be combined with "
+              f"{', '.join(online_only)}", file=sys.stderr)
+        return 1
+    # Normalised, then held to a strict shape: a malformed value must be a usage error, never a run
+    # that silently finds nothing. A trailing `/` and `.git` are dropped (a clone path names the same
+    # repository); a URL, an scp-like `user@host:owner/repo` or anything else is refused, because
+    # the host belongs in --forgejo.
+    repo = args.links_to.strip()
+    while True:  # every trailing `/` and `.git`, in any order (`o/r.git.git/`)
+        before = repo
+        repo = repo.rstrip("/")
+        if repo.lower().endswith(".git"):
+            repo = repo[:-4]
+        if repo == before:
+            break
+    segments = repo.split("/")
+    if (not _re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo)
+            or any(seg in (".", "..") for seg in segments)):
+        print("error: --links-to must be OWNER/REPO, each made of letters, digits, '.', '_' or '-' "
+              "(a trailing .git or / is dropped); not a URL or user@host:path, since the host goes "
+              "in --forgejo", file=sys.stderr)
+        return 1
+    if not args.forgejo:
+        print("error: --links-to needs --forgejo (the servers OWNER/REPO lives on)", file=sys.stderr)
+        return 1
+    try:
+        forgejo = parse_forgejo_servers(args.forgejo)
+    except ValueError as e:
+        print(f"error: --forgejo: {e}", file=sys.stderr)
+        return 1
+    # `host/owner` passes the shape check but names the server, not a repository: it would match
+    # nothing. Only a DECLARED host is refused; a dotted owner is otherwise valid (Forgejo user and
+    # organisation names may hold dots). A port cannot reach here: `:` fails the shape check.
+    hosts = {h.lower() for server in forgejo for h in server.hostnames() if h}
+    if segments[0].lower() in hosts:
+        print("error: --links-to must be OWNER/REPO, but its owner is the host of a --forgejo "
+              "server; the host goes in --forgejo", file=sys.stderr)
+        return 1
+    excludes = set(DEFAULT_EXCLUDES) | set(args.exclude)
+    out_of_root: List[Path] = []
+    scan = find_links_to_repo(root, forgejo, repo, tuple(args.ignore_block), excludes,
+                              include_mermaid=args.include_mermaid, out_of_root=out_of_root)
+
+    from .weblinks import mask_path
+
+    # Nothing below echoes raw input text: items are rebuilt from parsed parts, and every path
+    # (a file name is input too) has its credential-looking segments masked.
+    def rel(p: Path) -> str:
+        try:
+            return mask_path(p.relative_to(root).as_posix())
+        except ValueError:
+            return mask_path(str(p))
+
+    def item(r, with_column: bool) -> dict:
+        row = {"file": rel(r.file), "line": r.line}
+        if with_column:
+            row["column"] = r.column
+        row["kind"] = r.kind
+        if r.ref is not None:
+            row["ref"] = r.ref
+        if r.path is not None:
+            row["path"] = r.path
+        row.update({"url": r.url, "had_userinfo": r.had_userinfo, "had_query": r.had_query,
+                    "had_fragment": r.had_fragment})
+        return row
+
+    print(json.dumps({
+        "repo": repo,
+        "hosts": [name for server in forgejo for name in server.all_names],
+        "links": [item(r, False) for r in scan.links],
+        # Never silent (Constitution II): a symlink out of the root was not read, so its links are
+        # not in the list.
+        "out_of_root_links": [mask_path(str(p_)) for p_ in out_of_root],
+        # These two say the list may be incomplete: a consumer must read either one, non-empty, as
+        # "not fully measured". The run still exits 0, because the list itself was made.
+        "unreadable_files": [{"file": rel(f), "reason": why} for f, why in scan.unreadable_files],
+        "unparsed_mentions": [item(r, True) for r in scan.unparsed_mentions],
+    }, indent=2))
+    return 0
 
 
 def _github_owner_from_origin(root: Path) -> Optional[str]:
