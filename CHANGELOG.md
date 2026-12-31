@@ -6,6 +6,8 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.47.0] — 2026-12-31
+
 ### Added
 
 - **`web-check --links-to OWNER/REPO`: list the web links to one repository.** For a caller that needs to know,
@@ -1840,7 +1842,8 @@ First public release.
 - Ships a [pre-commit](https://pre-commit.com/) hook (`darnlink`, `darnlink-repair`).
 - Format specification: [FORMAT.md](FORMAT.md) <!-- uuid: 9052d864-2a45-4ed4-8725-d8a394e7a7ef -->.
 
-[Unreleased]: https://github.com/txemi/darnlink/compare/v0.46.0...HEAD
+[Unreleased]: https://github.com/txemi/darnlink/compare/v0.47.0...HEAD
+[0.47.0]: https://github.com/txemi/darnlink/compare/v0.46.0...v0.47.0
 [0.46.0]: https://github.com/txemi/darnlink/compare/v0.45.0...v0.46.0
 [0.45.0]: https://github.com/txemi/darnlink/compare/v0.44.0...v0.45.0
 [0.44.0]: https://github.com/txemi/darnlink/compare/v0.43.0...v0.44.0
