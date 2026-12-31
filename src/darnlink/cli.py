@@ -537,6 +537,11 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "from one that is broken. Normally derived from `origin`; pass it when "
                              "the checkout cannot answer (CI fetches only the PR ref, so there is "
                              "no origin/HEAD, and a credential-less `ls-remote` cannot ask either)")
+    parser.add_argument("--pending-branch", action="append", default=[], metavar="NAME",
+                        help="a branch BESIDES the default one whose links to this repo are judged "
+                             "the same way: a 404 to a file tracked here is PENDING, not broken "
+                             "(repeatable). For an integration branch the docs link to while the "
+                             "default branch is another one. Never a tag or a commit")
     parser.add_argument("--own-from-origin", action="store_true",
                         help="also treat the owner of this repo's `origin` remote as yours. A separate "
                              "flag rather than a magic --own value, so an owner literally called "
@@ -676,18 +681,32 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     # This is what lets us tell "pending on the default branch" from "broken" WITHOUT opening the
     # door to downgrading someone else's real break: only the repo we are actually in can have its
     # own working tree consulted about where a `blob/<default-branch>/...` URL points after a merge.
-    own = _own_repo(root, getattr(args, "default_branch", None), forgejo)
+    own = _own_repo(root, getattr(args, "default_branch", None), forgejo,
+                    pending_branches=getattr(args, "pending_branch", None) or ())
     # ⚠️ A RUNG THAT DISABLES ITSELF IN SILENCE IS INDISTINGUISHABLE FROM ONE THAT WORKS, and it
     # took THREE red builds to find that out: the rung was inert in CI and all anyone could see was
     # the same `not-found` as always -- exactly what you would see if it had never been written.
     # Each attempted fix looked like it had never arrived, when it had arrived and was switching
     # itself off. Saying so costs one line on stderr and turns a mystery into a datum.
-    if own is None or not own.default_ref:
+    if own is None or not (own.default_ref or own.extra_refs):
         motivo = ("could not identify this repo from `origin`" if own is None
                   else "could not determine the default branch (no origin/HEAD, and `ls-remote` "
                        "could not be asked — pass --default-branch)")
         print(f"  note: the pending-on-default-branch rung is INERT — {motivo}. A 404 to a file that "
               "exists here will be reported as broken.", file=sys.stderr)
+    elif not own.default_ref:
+        # Declared integration branches alone keep the rung alive for THOSE refs only; links on
+        # the default branch stay inert, and saying so keeps that half from failing in silence.
+        print("  note: the default branch is unknown (no origin/HEAD, and `ls-remote` could not be "
+              "asked — pass --default-branch): only links on the declared integration branch(es) "
+              f"{', '.join(sorted(own.extra_refs))} are judged against this tree; a 404 on the default "
+              "branch to a file that exists here will be reported as broken.", file=sys.stderr)
+    for rama in sorted(own.extra_refs) if own is not None else ():
+        if "/" in rama:
+            # The URL parser reads a ref as one path segment, so `release/2.0` can never match.
+            print(f"  note: integration branch `{rama}` contains `/`: web links read the ref as a "
+                  "single path segment, so it never matches and its links are judged as broken.",
+                  file=sys.stderr)
     findings, edits = check_web_links_online(root, token, fetcher or default_fetcher, block_markers,
                                              excludes, owners, out_of_root=web_out_of_root,
                                              include_mermaid=args.include_mermaid, own=own,
@@ -854,7 +873,7 @@ def _github_owner_from_origin(root: Path) -> Optional[str]:
 
 
 def _own_repo(root: Path, default_branch: Optional[str] = None,
-              forgejo: Sequence = ()) -> Optional["OwnRepo"]:
+              forgejo: Sequence = (), pending_branches: Sequence[str] = ()) -> Optional["OwnRepo"]:
     """The repo we are running in: `owner/repo`, its REAL ROOT and its default branch. Or None.
 
     All three from the same reading of git, deliberately. Measured in adversarial review: the gate
@@ -873,6 +892,9 @@ def _own_repo(root: Path, default_branch: Optional[str] = None,
     and its links to the new forge are exactly the ones that are pending until merge. A remote
     counts only if its host is one of a declared server's names. `origin` may then be a Forgejo
     remote, in which case `slug` is empty and only `forgejo_slugs` identifies the repo.
+
+    `pending_branches` (`--pending-branch`) become `OwnRepo.extra_refs`: stripped, empty names
+    dropped. They are taken as given and never derived from git.
     """
     import os as _os
     import re as _re
@@ -947,7 +969,8 @@ def _own_repo(root: Path, default_branch: Optional[str] = None,
                 default_ref = linea.split("refs/heads/", 1)[1].split()[0]
                 break
     return OwnRepo(slug=f"{m['owner']}/{m['repo']}" if m else "", root=Path(top),
-                   default_ref=default_ref, forgejo_slugs=frozenset(forgejo_slugs))
+                   default_ref=default_ref, forgejo_slugs=frozenset(forgejo_slugs),
+                   extra_refs=frozenset(n.strip() for n in pending_branches if n and n.strip()))
 
 
 def _make_stdio_encoding_safe() -> None:
