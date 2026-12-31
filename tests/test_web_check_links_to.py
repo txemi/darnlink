@@ -658,7 +658,7 @@ def test_shell_default_before_a_bare_host_still_matches(tmp_path, capsys):
 # --- #85 review: argument shape, link text bounds, relative root, non-regular files ---
 
 @pytest.mark.parametrize("arg", ["acme/handbook.git", "acme/handbook/", "acme/handbook.git/", " acme/handbook ",
-                                 "acme/HandBook.GIT"])
+                                 "acme/HandBook.GIT", "acme/handbook.git.git", "acme/handbook.git/.git//"])
 def test_links_to_argument_is_normalised(tmp_path, capsys, arg):
     _w(tmp_path / "a.md", f"[x]({R}/pulls/1)\n")
     code = _run_web_check_cli([str(tmp_path), "--links-to", arg, "--forgejo", TS])
@@ -710,3 +710,19 @@ def test_a_fifo_is_reported_never_read(tmp_path, capsys):
     out = _scan(tmp_path, capsys)
     assert out["unreadable_files"] == [{"file": "pipe.md", "reason": "not a regular file"}]
     assert len(out["links"]) == 1
+
+
+@pytest.mark.parametrize("arg", [f"{H}/acme", f"{H.upper()}/acme", "forge.lan.example.test/acme",
+                                 f"{H}:3000/acme"])
+def test_links_to_owner_that_is_a_declared_host_is_a_usage_error(tmp_path, capsys, arg):
+    _w(tmp_path / "a.md", f"[x]({R}/pulls/1)\n")
+    code = _run_web_check_cli([str(tmp_path), "--links-to", arg, "--forgejo", f"{TS},{LAN}"])
+    cap = capsys.readouterr()
+    assert code == 1 and cap.out == "" and "the host goes in --forgejo" in cap.err
+
+
+def test_a_dotted_owner_that_is_not_a_declared_host_is_accepted(tmp_path, capsys):
+    _w(tmp_path / "a.md", f"[x]({TS}/john.doe/handbook/pulls/1)\n")
+    code = _run_web_check_cli([str(tmp_path), "--links-to", "john.doe/handbook", "--forgejo", TS])
+    cap = capsys.readouterr()
+    assert code == 0 and [x["kind"] for x in json.loads(cap.out)["links"]] == ["pull"]

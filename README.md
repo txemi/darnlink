@@ -195,8 +195,9 @@ darnlink web-check . --links-to owner/repo --forgejo https://forge.example.org
 ```
 
 `OWNER/REPO` is the repository's path on the server: letters, digits, `.`, `_` and `-`, with a trailing `.git` or
-`/` dropped. A URL or an scp-like `user@host:owner/repo` is a usage error, not a run that finds nothing: the host
-goes in `--forgejo`. `file` paths in the output are relative to the scanned root, also when it is given as a
+`/` dropped (all of them: `repo.git.git/`). A URL, an scp-like `user@host:owner/repo` or an owner that is the host
+of a declared server (`host/owner`) is a usage error, not a run that finds nothing: the host goes in `--forgejo`.
+A dotted owner is otherwise accepted, since Forgejo user and organisation names may contain dots. `file` paths in the output are relative to the scanned root, also when it is given as a
 relative path such as `.`.
 
 It prints one JSON object and exits `0`, even when the list is empty (`1` on a usage error):

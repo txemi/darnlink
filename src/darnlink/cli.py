@@ -579,8 +579,9 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                         help="list every web link in the .md files of the tree to OWNER/REPO on a "
                              "--forgejo server (owner and repo compared case-insensitively), as JSON "
                              "on stdout (OWNER and REPO are letters, digits, '.', '_' or '-'; a "
-                             "trailing .git or / is dropped; a URL or user@host:path is a usage "
-                             "error, because the host goes in --forgejo): {repo, hosts, links: [{file, line, kind, ref?, path?, url, "
+                             "trailing .git or / is dropped; a URL, user@host:path or an owner "
+                             "that is a declared host is a usage error, because the host goes in "
+                             "--forgejo): {repo, hosts, links: [{file, line, kind, ref?, path?, url, "
                              "had_userinfo, had_query, had_fragment}], out_of_root_links, "
                              "unreadable_files: [{file, reason}], unparsed_mentions: [the same "
                              "fields plus column]}, sorted by file then line "
@@ -907,9 +908,14 @@ def _run_links_to(root: Path, args) -> int:
     # that silently finds nothing. A trailing `/` and `.git` are dropped (a clone path names the same
     # repository); a URL, an scp-like `user@host:owner/repo` or anything else is refused, because
     # the host belongs in --forgejo.
-    repo = args.links_to.strip().rstrip("/")
-    if repo.lower().endswith(".git"):
-        repo = repo[:-4]
+    repo = args.links_to.strip()
+    while True:  # every trailing `/` and `.git`, in any order (`o/r.git.git/`)
+        before = repo
+        repo = repo.rstrip("/")
+        if repo.lower().endswith(".git"):
+            repo = repo[:-4]
+        if repo == before:
+            break
     segments = repo.split("/")
     if (not _re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo)
             or any(seg in (".", "..") for seg in segments)):
@@ -924,6 +930,14 @@ def _run_links_to(root: Path, args) -> int:
         forgejo = parse_forgejo_servers(args.forgejo)
     except ValueError as e:
         print(f"error: --forgejo: {e}", file=sys.stderr)
+        return 1
+    # `host/owner` passes the shape check but names the server, not a repository: it would match
+    # nothing. Only a DECLARED host is refused; a dotted owner is otherwise valid (Forgejo user and
+    # organisation names may hold dots). A port cannot reach here: `:` fails the shape check.
+    hosts = {h.lower() for server in forgejo for h in server.hostnames() if h}
+    if segments[0].lower() in hosts:
+        print("error: --links-to must be OWNER/REPO, but its owner is the host of a --forgejo "
+              "server; the host goes in --forgejo", file=sys.stderr)
         return 1
     excludes = set(DEFAULT_EXCLUDES) | set(args.exclude)
     out_of_root: List[Path] = []
