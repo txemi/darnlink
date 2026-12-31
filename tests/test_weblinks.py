@@ -584,6 +584,20 @@ def test_pending_rung_is_INERT_when_the_origin_slug_is_unknown(tmp_path):
     assert findings[0].kind == "web_not_found"
 
 
+def test_a_declared_integration_branch_on_github_is_judged_like_the_default(tmp_path):
+    """`OwnRepo.extra_refs` (`--pending-branch`): a `blob/<declared branch>/…` link to a tracked file
+    is pending too. Without the declaration the same link stays broken."""
+    from darnlink.weblinks import OwnRepo
+    _w(tmp_path / "docs" / "living" / "service-topology.md", "# present\n")
+    url = "https://github.com/example-org/handbook/blob/master-linux/docs/living/service-topology.md"
+    _w(tmp_path / "conta.md", f"see [topo]({url}) <!-- web-uuid: {UUID} -->\n")
+    _git_init(tmp_path)
+    for extra, kind in ((frozenset({"master-linux"}), "web_unverifiable"), (frozenset(), "web_not_found")):
+        own = OwnRepo(slug="example-org/handbook", root=tmp_path, default_ref="master", extra_refs=extra)
+        findings, _ = check_web_links_online(tmp_path, token="tok", fetcher=_fetcher({}), own=own)
+        assert findings[0].kind == kind, extra
+
+
 # --- the five leaks an adversarial review walked straight through the FIRST version of this rung ---
 #
 # All five were permanently-dead links that came out GREEN. None of the four tests above catches any

@@ -229,6 +229,23 @@ if ($defaultBranch -cin @('True', 'False')) {
   Write-Warning "  Quote it (`"main`") if you meant a branch; remove the key to derive it from origin."
   $defaultBranch = ''
 }
+# INTEGRATION_BRANCHES: branches besides the default one whose links are judged the same way (a 404 to
+# a tracked file is PENDING) - see the bash recipe. Same reading and entry rules as self_links_branches;
+# each valid entry becomes one --pending-branch.
+$pendingArgs = @()
+if (CfgHas 'integration_branches') {
+  $ibRaw = $cfg.PSObject.Properties['integration_branches'].Value
+  if ($null -eq $ibRaw) {
+    # null reads as absent, as read_cfg does for every key
+  } elseif ($ibRaw -isnot [System.Collections.IList] -or @(@($ibRaw) | Where-Object { $_ -isnot [string] }).Count -gt 0) {
+    Write-Warning "darnlink-gate: integration_branches is not a list of strings - ignoring it."
+  } else {
+    foreach ($b in @($ibRaw)) {
+      if ($b -cne '' -and -not $b.StartsWith('-') -and $b -cnotmatch '\s') { $pendingArgs += @('--pending-branch', $b) }
+      else { Write-Warning "darnlink-gate: integration_branches entry '$b' is not a branch name - ignoring it." }
+    }
+  }
+}
 
 # Feature 017 (opt-in, needs `web`): also watch the destinations a mermaid diagram carries in its
 # `click` directives. ABSENT MEANS OFF, per repository. Report-only: never anchored.
@@ -805,6 +822,7 @@ if ($scope -cne 'staged') {
       }
       # Only added when declared: an empty `--default-branch ""` would look like an answer.
       if ($defaultBranch) { $webArgs += @('--default-branch', $defaultBranch) }
+      $webArgs += $pendingArgs
       & uvx --from $ref darnlink web-check . --online @webArgs
       $rc = $LASTEXITCODE
       # EXIT 1 IS A USAGE ERROR, NOT A VERDICT ABOUT THE REPO, and feature 016 makes it reachable from

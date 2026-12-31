@@ -535,6 +535,17 @@ CASES = [
          0, [CHECK, MAX, WEB + " --default-branch off"]),
     Case("default_branch=true", clean, {"ref": "x", "mode": "max", "web": True, "default_branch": True},
          0, [CHECK, MAX, WEB], "looks like a JSON boolean"),
+    # `integration_branches` reaches web-check as one --pending-branch per valid entry; a non-list is
+    # ignored as a whole, a non-branch-name entry alone, each with a warning.
+    Case("integration_branches", clean, {"ref": "x", "mode": "max", "web": True, "default_branch": "master",
+                                         "integration_branches": ["master-linux", "next"]},
+         0, [CHECK, MAX, WEB + " --default-branch master --pending-branch master-linux --pending-branch next"]),
+    Case("integration_branches-bad-entry", clean, {"ref": "x", "mode": "max", "web": True,
+                                                   "integration_branches": ["-x", "master-linux"]},
+         0, [CHECK, MAX, WEB + " --pending-branch master-linux"], "is not a branch name"),
+    Case("integration_branches-not-a-list", clean, {"ref": "x", "mode": "max", "web": True,
+                                                    "integration_branches": "master-linux"},
+         0, [CHECK, MAX, WEB], "integration_branches is not a list of strings"),
 
     # Row 56: command-line arguments are not forwarded to darnlink (bash never did); --write is refused.
     # They are ignored, not an error (a pre-commit hook with `pass_filenames: true` passes file names),
