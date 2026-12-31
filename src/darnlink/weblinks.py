@@ -25,6 +25,7 @@ import json
 import os
 import posixpath
 import re
+import stat
 import time
 import urllib.error
 import urllib.parse
@@ -1815,6 +1816,41 @@ def _host_in_bytes(path: Path, hosts: Sequence[str]) -> bool:
             tail = window[-keep:] if keep else b""
 
 
+def _link_text(content: str, start: int, at: int) -> Tuple[int, str]:
+    """`(offset, text)` of the text of the inline link whose destination starts at `at`: what lies
+    between its `[` and the `](` right before the destination, matched by bracket depth and never
+    across a blank line, so a stray `[` earlier in the paragraph (`Range [0, 1)`) or in an earlier
+    paragraph cannot swallow other text. `(at, "")` when there is no such text (an autolink, a
+    reference definition). Linear in `at - start`."""
+    close = content.rfind("](", start, at)
+    if close < 0 or content[close + 2:at].strip(" <"):
+        return at, ""
+    depth = 0
+    i = close - 1
+    newline_seen = False   # a newline already passed, walking backwards
+    text_on_line = False   # non-blank text since that newline
+    while i >= start:
+        ch = content[i]
+        if ch == "]":
+            depth += 1
+        elif ch == "[":
+            if depth == 0:
+                break
+            depth -= 1
+        elif ch == "\n":
+            if newline_seen and not text_on_line:
+                return at, ""  # a blank line: the `[` is in another paragraph
+            newline_seen, text_on_line = True, False
+            i -= 1
+            continue
+        if not ch.isspace():
+            text_on_line = True
+        i -= 1
+    if i < start:
+        return at, ""
+    return i + 1, content[i + 1:close]
+
+
 def find_links_to_repo(
     root: Path,
     forgejo: Sequence[ForgejoServer],
@@ -1861,7 +1897,12 @@ def find_links_to_repo(
     for f in iter_markdown_files(root, excludes, out_of_root=out_of_root, all_files=True,
                                  onerror=walk_error, dir_links_out_of_root=True):
         try:
-            size = f.stat().st_size
+            st = f.stat()
+            if not stat.S_ISREG(st.st_mode):
+                # A FIFO, socket or device would block or never end a read: never opened.
+                scan.unreadable_files.append((f, "not a regular file"))
+                continue
+            size = st.st_size
             if size > SCAN_MAX_BYTES:
                 if _host_in_bytes(f, hosts):
                     scan.unreadable_files.append((f, f"too large to scan ({size} bytes)"))
@@ -1911,8 +1952,9 @@ def find_links_to_repo(
                 # `[https://h/o/r](https://h/o/r)`: the link text SHOWING its own destination is
                 # part of the same link, so it accounts for that occurrence too. A different URL
                 # in the text is still a mention of its own.
-                first = line_of(start)
-                for i, part in enumerate(content[start:at].split("\n")):
+                text_at, text = _link_text(content, start, at)
+                first = line_of(text_at)
+                for i, part in enumerate(text.split("\n")):
                     same = sum(1 for _, p in _line_mentions(part, res) if p["key"] == key)
                     if same:
                         listed.setdefault(first + i, Counter())[key] += same

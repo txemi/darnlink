@@ -578,7 +578,9 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     parser.add_argument("--links-to", metavar="OWNER/REPO", default=None,
                         help="list every web link in the .md files of the tree to OWNER/REPO on a "
                              "--forgejo server (owner and repo compared case-insensitively), as JSON "
-                             "on stdout: {repo, hosts, links: [{file, line, kind, ref?, path?, url, "
+                             "on stdout (OWNER and REPO are letters, digits, '.', '_' or '-'; a "
+                             "trailing .git or / is dropped; a URL or user@host:path is a usage "
+                             "error, because the host goes in --forgejo): {repo, hosts, links: [{file, line, kind, ref?, path?, url, "
                              "had_userinfo, had_query, had_fragment}], out_of_root_links, "
                              "unreadable_files: [{file, reason}], unparsed_mentions: [the same "
                              "fields plus column]}, sorted by file then line "
@@ -588,7 +590,8 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "a declared host: host[:port]/owner/repo or host:owner/repo, whatever "
                              "precedes the host (a scheme, any userinfo, nothing); a mention "
                              "not matched by a listed link with the same URL on the same line goes "
-                             "to unparsed_mentions, and a file or directory that could not be read to "
+                             "to unparsed_mentions, and a file or directory that could not be read, "
+                             "or a non-regular file such as a FIFO, to "
                              "unreadable_files. A consumer must treat a non-empty unparsed_mentions or "
                              "unreadable_files as NOT FULLY MEASURED. The output never contains raw "
                              "input text: url is rebuilt as scheme://host[:port]/owner/repo[/rest], "
@@ -900,9 +903,19 @@ def _run_links_to(root: Path, args) -> int:
         print(f"error: --links-to never touches the network and cannot be combined with "
               f"{', '.join(online_only)}", file=sys.stderr)
         return 1
-    repo = args.links_to.strip()
-    if not _re.fullmatch(r"[^/\s]+/[^/\s]+", repo) or not repo.isascii():
-        print("error: --links-to must be ASCII OWNER/REPO", file=sys.stderr)
+    # Normalised, then held to a strict shape: a malformed value must be a usage error, never a run
+    # that silently finds nothing. A trailing `/` and `.git` are dropped (a clone path names the same
+    # repository); a URL, an scp-like `user@host:owner/repo` or anything else is refused, because
+    # the host belongs in --forgejo.
+    repo = args.links_to.strip().rstrip("/")
+    if repo.lower().endswith(".git"):
+        repo = repo[:-4]
+    segments = repo.split("/")
+    if (not _re.fullmatch(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+", repo)
+            or any(seg in (".", "..") for seg in segments)):
+        print("error: --links-to must be OWNER/REPO, each made of letters, digits, '.', '_' or '-' "
+              "(a trailing .git or / is dropped); not a URL or user@host:path, since the host goes "
+              "in --forgejo", file=sys.stderr)
         return 1
     if not args.forgejo:
         print("error: --links-to needs --forgejo (the servers OWNER/REPO lives on)", file=sys.stderr)

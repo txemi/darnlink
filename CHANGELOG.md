@@ -25,7 +25,8 @@ All notable changes to darnlink are documented here. The format is based on
   on the same line goes to `unparsed_mentions`. A file that cannot be read, a directory the walk cannot list, and a
   non-UTF-8 or oversized file whose bytes carry a declared host go to `unreadable_files`. A consumer must treat
   either key, non-empty, as "not fully measured"; the help and the README list exactly what is out of scope. Exit 0
-  when the list was made, empty or not; 1 on a usage error, which includes `--links-to` without `--forgejo`, with
+  when the list was made, empty or not; 1 on a usage error, which includes an `OWNER/REPO` that is not letters, digits, `.`, `_` and `-` (a trailing
+  `.git` or `/` is dropped; a URL or `user@host:` form is refused), `--links-to` without `--forgejo`, with
   `--online`, or with any flag that only means something online. **The output never contains raw input text:**
   `url` is rebuilt from parsed parts as `scheme://host[:port]/owner/repo[/rest]`, never with userinfo, query or
   fragment (the `had_userinfo`, `had_query` and `had_fragment` flags say one was there), and a segment of `ref`,

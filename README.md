@@ -194,6 +194,11 @@ with `--forgejo`:
 darnlink web-check . --links-to owner/repo --forgejo https://forge.example.org
 ```
 
+`OWNER/REPO` is the repository's path on the server: letters, digits, `.`, `_` and `-`, with a trailing `.git` or
+`/` dropped. A URL or an scp-like `user@host:owner/repo` is a usage error, not a run that finds nothing: the host
+goes in `--forgejo`. `file` paths in the output are relative to the scanned root, also when it is given as a
+relative path such as `.`.
+
 It prints one JSON object and exits `0`, even when the list is empty (`1` on a usage error):
 
 ```json
@@ -232,7 +237,8 @@ It prints one JSON object and exits `0`, even when the list is empty (`1` on a u
   both. Anything else is listed, with its line, column and the same fields as a link: an
   autolink, a bare URL, HTML, a link the Markdown scanner misreads, a URL in code or in the text of a link to
   something else, and every mention in a file that is not Markdown.
-- **`unreadable_files`** names, with the reason, a file that could not be opened, a directory the walk could not
+- **`unreadable_files`** names, with the reason, a file that could not be opened, anything that is not a regular
+  file (a FIFO, a socket, a device: `not a regular file`, never opened), a directory the walk could not
   list (`unreadable directory`), and a file that is not UTF-8 (or is over 64 MiB) when its raw bytes carry a
   declared host (ASCII or UTF-16). A non-UTF-8 file without one is skipped silently, so binaries do not flood it.
 - **The output never contains raw input text.** `url` is rebuilt from the parsed parts as

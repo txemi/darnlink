@@ -653,3 +653,60 @@ def test_a_hyphenated_longer_host_is_not_the_host(tmp_path, capsys, name, text):
 def test_shell_default_before_a_bare_host_still_matches(tmp_path, capsys):
     _w(tmp_path / "a.sh", f"${{U:-{H}/acme/handbook}}\n")
     assert [x["url"] for x in _scan(tmp_path, capsys)["unparsed_mentions"]] == [f"https://{H}/acme/handbook"]
+
+
+# --- #85 review: argument shape, link text bounds, relative root, non-regular files ---
+
+@pytest.mark.parametrize("arg", ["acme/handbook.git", "acme/handbook/", "acme/handbook.git/", " acme/handbook ",
+                                 "acme/HandBook.GIT"])
+def test_links_to_argument_is_normalised(tmp_path, capsys, arg):
+    _w(tmp_path / "a.md", f"[x]({R}/pulls/1)\n")
+    code = _run_web_check_cli([str(tmp_path), "--links-to", arg, "--forgejo", TS])
+    cap = capsys.readouterr()
+    assert code == 0, cap.err
+    out = json.loads(cap.out)
+    assert out["repo"].lower() == "acme/handbook" and [x["kind"] for x in out["links"]] == ["pull"]
+
+
+@pytest.mark.parametrize("arg", [f"git@{H}:acme/handbook", f"{R}", f"{R}.git", f"//{H}/acme/handbook",
+                                 "acme", "acme/handbook/pulls", "acme/hand book", "acme/händ", "../x",
+                                 "acme/..", "acme/.git", "acme/", ""])
+def test_links_to_malformed_argument_is_a_usage_error(tmp_path, capsys, arg):
+    _w(tmp_path / "a.md", f"[x]({R}/pulls/1)\n")
+    code = _run_web_check_cli([str(tmp_path), "--links-to", arg, "--forgejo", TS])
+    cap = capsys.readouterr()
+    assert code == 1 and cap.out == "" and "OWNER/REPO" in cap.err
+
+
+def test_a_stray_bracket_does_not_swallow_an_earlier_mention(tmp_path, capsys):
+    _w(tmp_path / "a.md", f"Range [0, 1) applies.\n\nSee <{R}>\n\n[doc]({R})\n")
+    out = _scan(tmp_path, capsys)
+    # Every mention lands in exactly one list: line 3 (the autolink) is no longer covered by line 5.
+    lines = sorted([x["line"] for x in out["links"]] + [x["line"] for x in out["unparsed_mentions"]])
+    assert lines == [3, 5] and [x["line"] for x in out["links"]][-1] == 5
+    _w(tmp_path / "a.md", f"Range [0, 1) applies.\n\nSee `{R}`\n\n[doc]({R})\n")
+    out = _scan(tmp_path, capsys)
+    assert [x["line"] for x in out["links"]] == [5] and [x["line"] for x in out["unparsed_mentions"]] == [3]
+    _w(tmp_path / "a.md", f"Range [0, 1) see `{R}` and [doc]({R})\n")
+    out = _scan(tmp_path, capsys)
+    assert len(out["links"]) == 1 and len(out["unparsed_mentions"]) == 1
+
+
+def test_file_paths_are_relative_to_a_relative_root(tmp_path, capsys, monkeypatch):
+    (tmp_path / "docs").mkdir()
+    _w(tmp_path / "docs" / "a.md", f"[x]({R}/pulls/1)\n")
+    _w(tmp_path / "b.txt", f"{R}/issues/2\n")
+    monkeypatch.chdir(tmp_path)
+    for root in (".", "./", "docs/.."):
+        out = _scan(Path(root), capsys)
+        assert [x["file"] for x in out["links"]] == ["docs/a.md"]
+        assert [x["file"] for x in out["unparsed_mentions"]] == ["b.txt"]
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs os.mkfifo")
+def test_a_fifo_is_reported_never_read(tmp_path, capsys):
+    os.mkfifo(tmp_path / "pipe.md")
+    _w(tmp_path / "a.md", f"[x]({R})\n")
+    out = _scan(tmp_path, capsys)
+    assert out["unreadable_files"] == [{"file": "pipe.md", "reason": "not a regular file"}]
+    assert len(out["links"]) == 1
