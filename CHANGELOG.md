@@ -6,6 +6,8 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.47.0] — 2026-12-31
+
 ### Added
 
 - **`web-check --links-to OWNER/REPO`: list the web links to one repository.** For a caller that needs to know,
