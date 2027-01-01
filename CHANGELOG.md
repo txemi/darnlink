@@ -6,6 +6,22 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.49.0] — 2027-01-01
+
+### Added
+
+- **`web-check --online` is much faster** (feature 031). Each distinct destination is read once per run, and up to
+  `--jobs N` of them at a time (default: `DARNLINK_WEB_JOBS`, else 8). Findings and their order do not depend on `N`.
+- **`web-check --cache DIR`** (default: `DARNLINK_WEB_CACHE`, else off) keeps the git objects of `--forgejo`
+  destinations between runs. Every run still asks the forge, with the token, for each ref's current commit and root
+  listing; below that an object is reused only under its own id, hashed the way git hashes it, so a changed, moved or
+  deleted destination is seen at once and a damaged entry is just a miss. Anything the cache cannot answer (a broken
+  link, a symlink, a tag, an error) is judged by the same fetcher as before. Objects unused for 30 days are removed.
+
+### Changed
+
+- Two links that name the same destination (for instance with different fragments) now cost one request.
+
 ## [0.48.0] — 2027-01-01
 
 ### Added

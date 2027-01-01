@@ -26,16 +26,18 @@ import os
 import posixpath
 import re
 import stat
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from .urls_from import ListedUrl
@@ -770,6 +772,52 @@ def default_fetcher(gu: GithubUrl, token: Optional[str], *,
     return (status, text)
 
 
+# --- One read per destination, several at a time (feature 031) ---
+
+class Once:
+    """`make()` once per key, also when several threads ask for the same key at the same time."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._results: Dict[object, Future] = {}
+
+    def __call__(self, key, make):
+        with self._lock:
+            future = self._results.get(key)
+            mine = future is None
+            if mine:
+                future = self._results[key] = Future()
+        if mine:
+            try:
+                future.set_result(make())
+            except BaseException as e:
+                future.set_exception(e)
+        return future.result()
+
+
+def _read_once(fetcher: "Fetcher") -> "Fetcher":
+    """`fetcher`, asked once per destination and token: two hrefs that differ only in their fragment, or in
+    the name of the forge they were written with, are one read when they parse to the same destination."""
+    once = Once()
+    return lambda gu, token: once((gu, token), lambda: fetcher(gu, token))
+
+
+def _prefetch(fetcher: "Fetcher", hrefs: Iterable[str], forgejo: Sequence[ForgejoServer],
+              token: Optional[str], forgejo_token: Optional[str], jobs: int) -> None:
+    """Fill a `_read_once` fetcher with every destination `hrefs` name, `jobs` at a time. The checks that
+    follow stay serial and in order, so what is reported does not depend on `jobs`."""
+    if jobs <= 1:
+        return
+    wanted: Dict[Tuple[GithubUrl, Optional[str]], None] = {}
+    for href in hrefs:
+        gu = parse_github_url(href, forgejo)
+        if gu is not None:
+            wanted[(gu, forgejo_token if gu.forge is not None else token)] = None
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for _ in pool.map(lambda job: fetcher(*job), wanted):
+            pass
+
+
 # --- Findings (a view over the single-URL fetch; not a new core model) ---
 
 @dataclass(frozen=True)
@@ -1241,6 +1289,7 @@ def check_web_links_online(
     forgejo: Sequence[ForgejoServer] = (),
     forgejo_token: Optional[str] = None,
     own_verifiable: bool = False,
+    jobs: int = 1,
 ) -> Tuple[List[WebFinding], Dict[Path, str]]:
     """Fetch each web link's destination (once, cached per URL) and classify it. Returns the findings
     and the per-file rewritten content for any `web_anchor` (the caller writes it only under --write).
@@ -1263,6 +1312,7 @@ def check_web_links_online(
         excludes = DEFAULT_EXCLUDES
     cache: Dict[str, Tuple[int, Optional[str]]] = {}  # href -> (status, text)
     anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}  # href -> what `_destination_anchors` read
+    fetcher = _read_once(fetcher)
     schemas = _RemoteSchemas(fetcher)
     findings: List[WebFinding] = []
     edits: Dict[Path, str] = {}
@@ -1272,6 +1322,7 @@ def check_web_links_online(
 
     # `out_of_root` reaches the report: this axis walks the tree on its own, so not collecting it
     # here would leave it silent exactly where nobody reads by eye -- the round-2 failure again.
+    scanned = []   # (file, content, filtered, links): read whole first, so the fetches can overlap
     for f in iter_markdown_files(root, excludes, out_of_root=out_of_root):
         try:
             content = read_text_keep_newlines(f)
@@ -1284,8 +1335,13 @@ def check_web_links_online(
         blocks = ignored_spans(content, block_markers)
         ignore = blocks + code_spans(content)
         links = find_web_links(content, ignore, include_mermaid=include_mermaid, block_spans=blocks)
-        if not links:
-            continue
+        if links:
+            scanned.append((f, content, filtered, links))
+
+    _prefetch(fetcher, (link.href for _, _, _, links in scanned for link in links),
+              forgejo, token, forgejo_token, jobs)
+
+    for f, content, filtered, links in scanned:
         pieces: List[str] = []
         cursor = 0
         changed = False
@@ -1313,6 +1369,7 @@ def check_listed_urls_online(
     forgejo: Sequence[ForgejoServer] = (),
     forgejo_token: Optional[str] = None,
     own_verifiable: bool = False,
+    jobs: int = 1,
 ) -> List[WebFinding]:
     """Feature 030: verify the web links of a `--urls-from` list (`entries`, from `urls_from.load_urls_from`)
     instead of walking the tree. Each entry is checked like a Markdown web link (same fetcher, cache, tokens and
@@ -1320,8 +1377,10 @@ def check_listed_urls_online(
     reported against the entry's `file`, relative to `root`. Deterministic given (entries + fetcher responses)."""
     cache: Dict[str, Tuple[int, Optional[str]]] = {}
     anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}
+    fetcher = _read_once(fetcher)
     check_one = _link_checker(token, fetcher, owners, own, forgejo, forgejo_token, own_verifiable,
                               cache, anchors, _RemoteSchemas(fetcher))
+    _prefetch(fetcher, (e.url for e in entries), forgejo, token, forgejo_token, jobs)
     findings: List[WebFinding] = []
     for e in entries:
         fnd = check_one(WebLink("", e.url, None, 0, 0, report_only=True, listed_field=e.field), root / e.file, False)
