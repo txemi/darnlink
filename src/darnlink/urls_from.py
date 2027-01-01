@@ -89,8 +89,11 @@ def _value_problem(key: str, value: Any) -> str:
     if "\n" in value or "\r" in value:
         return "must be a single line"
     if key == "url":
-        if not value.startswith(("http://", "https://")):
+        scheme = next((s for s in ("http://", "https://") if value.startswith(s)), None)
+        if scheme is None:
             return "must start with http:// or https://"
+        if len(value) == len(scheme):
+            return "must name something after the scheme"
         if any(ch.isspace() for ch in value):
             return "must not contain whitespace"
     return ""

@@ -84,6 +84,8 @@ BAD = [
     {"urls": [{**_entry(OK_URL), "line": 3}]},
     {"urls": [_entry("")]},
     {"urls": [_entry("ftp://x.example.test/a")]},
+    {"urls": [_entry("https://")]},
+    {"urls": [_entry("http://")]},
     {"urls": [_entry("docs/a.md")]},
     {"urls": [_entry(OK_URL + " and prose")]},
     {"urls": [_entry(OK_URL, file="")]},
