@@ -33,18 +33,25 @@ file, the third run asks additionally for the changed directories and that one b
 
 ## Requirements *(mandatory)*
 
-- **FR-001** `--jobs N` (default: `DARNLINK_WEB_JOBS`, else 8; `N >= 1`) reads distinct destinations concurrently.
-  Classification stays serial and in tree order, so output does not depend on `N`.
+- **FR-001** `--jobs N` (default: `DARNLINK_WEB_JOBS`, else 4; `N >= 1`) reads distinct declared-Forgejo
+  destinations ahead, concurrently. GitHub destinations stay one at a time: concurrency invites its secondary rate
+  limit, whose 403 reads as "cannot look" and does not fail. Classification stays serial and in tree order.
+- **FR-001a** Concurrency cannot change a verdict. Only a 200 read ahead is kept; anything else is asked again by
+  the serial pass. A server name that does not answer a concurrent read is not marked unreachable for the run.
+  After ten reads with no answer (or 429, or 5xx) the rest are left to the serial pass.
 - **FR-002** A destination is read once per run, keyed on what is fetched (owner, repo, ref, path, forge, token),
-  not on the link text.
-- **FR-003** `--cache DIR` (default: `DARNLINK_WEB_CACHE`, else off) keeps git objects between runs, for declared
-  Forgejo servers and `branch` and `commit` links.
+  not on the link text. One that
+  did not answer 200 when read ahead is read a second time, by the serial pass (FR-001a).
+- **FR-003** `--cache DIR` (default: `DARNLINK_WEB_CACHE`, else off) keeps git objects between runs, for `branch`
+  links to declared Forgejo servers, in `DIR/darnlink-web-objects/`. A branch that has a tag of the same name is
+  left to the fetcher.
 - **FR-004** Nothing is ever reused on age or on the URL alone. Every run asks the forge, with the token, for the
   ref's current commit and root listing. Below that, an object is reused only by its id: its bytes are hashed as
   git hashes them and must match, on the way in and on the way out. A damaged or forged entry is a miss.
 - **FR-005** The cache only ever answers "this destination exists and this is its content". Everything else (a path
   that is not there, a symlink, a submodule, a ref the API does not resolve, an error, a token without access) goes
-  to the same fetcher as without a cache, so no verdict about a broken or unreadable link changes.
+  to the same fetcher as without a cache, so no verdict about a broken or unreadable link changes. A name that
+  stops answering the cache's requests is dropped by the cache only, never for the fetcher.
 - **FR-006** A link to a folder is answered with its `README.md`, as the fetcher does (feature 011).
 - **FR-007** The cache is private to its owner (directory 0700, files 0600), written atomically so concurrent runs
   may share it, and objects not used for 30 days are removed. Nothing else in the directory is touched.
@@ -52,4 +59,8 @@ file, the third run asks additionally for the changed directories and that one b
 
 ## Out of scope
 
-GitHub destinations get FR-001 and FR-002 only. `--links-to` and `self-links` make no requests.
+GitHub destinations get FR-002 only. `--links-to` and `self-links` make no requests.
+
+Unchanged and worth knowing: when a forge name stops answering a raw-file request of the serial pass after every
+retry, the fetcher skips it for the rest of the run; with a single name, later links are then `web_unverifiable`,
+which does not fail. FR-001a keeps concurrency out of it.

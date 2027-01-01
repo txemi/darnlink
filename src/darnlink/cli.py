@@ -610,12 +610,13 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "--online. Exit 0 when the list was made, even if empty; 1 on a usage "
                              "error")
     parser.add_argument("--jobs", type=int, default=None, metavar="N",
-                        help="(feature 031) read up to N destinations at a time (default: $DARNLINK_WEB_JOBS, "
-                             "else 8). Findings and their order do not depend on N")
+                        help="(feature 031) read up to N --forgejo destinations at a time (default: $DARNLINK_WEB_JOBS, "
+                             "else 4); GitHub is read one at a time. Only successful reads are taken ahead: everything else is "
+                             "judged by the serial pass")
     parser.add_argument("--cache", metavar="DIR", default=None,
                         help="(feature 031) keep the git objects of --forgejo destinations in DIR between runs "
                              "(default: $DARNLINK_WEB_CACHE, else off). Every run still asks for each ref's "
-                             "current commit; only objects with the same id are reused")
+                             "current commit; only objects with the same id are reused. Only branch links use it")
     parser.add_argument("--urls-from", metavar="FILE", default=None,
                         help="(feature 030) verify the web links listed in FILE instead of walking the tree's "
                              ".md files: a JSON object {\"urls\": [{\"url\", \"file\", \"field\"}]} "
@@ -781,7 +782,7 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
     jobs = args.jobs
     if jobs is None:
         try:
-            jobs = int(os.environ.get("DARNLINK_WEB_JOBS") or 8)
+            jobs = int(os.environ.get("DARNLINK_WEB_JOBS") or 4)
         except ValueError:
             print("darnlink web-check: DARNLINK_WEB_JOBS is not a number", file=sys.stderr)
             return 1

@@ -10,6 +10,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -67,8 +68,9 @@ def test_each_destination_is_read_once_and_the_report_does_not_depend_on_jobs(tm
     serial, serial_calls = _run(tmp_path, 1)
     parallel, parallel_calls = _run(tmp_path, 8)
     assert serial == parallel
-    assert sorted(serial_calls) == sorted(parallel_calls)
-    assert len(parallel_calls) == len(set(parallel_calls)) == 1 + 2 + 6   # a.md, b0/b1, gone0..5
+    assert len(serial_calls) == len(set(serial_calls)) == 1 + 2 + 6       # a.md, b0/b1, gone0..5
+    # A destination read ahead that did not answer 200 is asked again by the serial pass; no other is.
+    assert Counter(parallel_calls) == {path: 2 if "gone" in path else 1 for path in serial_calls}
 
 
 def test_jobs_below_one_is_a_usage_error(tmp_path):
@@ -82,6 +84,7 @@ class Forge:
 
     def __init__(self, repo: Path) -> None:
         self.repo, self.calls, self.status = repo, [], 200
+        self.page_size = 1000
         repo.mkdir()
         self.git("init", "-q", "-b", "main")
 
@@ -100,8 +103,13 @@ class Forge:
         self.calls.append(route.split("?")[0].split("/", 2)[2])
         if self.status != 200:
             return (self.status, None)
-        owner, repo, *rest = route.split("?")[0].split("/")
+        where, _, query = route.partition("?")
+        owner, repo, *rest = where.split("/")
         try:
+            if rest[0] == "tags":
+                name = urllib.parse.unquote(rest[1])
+                self.git("rev-parse", "--verify", f"refs/tags/{name}")
+                return (200, b"{}")
             if rest[0] == "branches":
                 name = urllib.parse.unquote(rest[1])
                 sha = self.git("rev-parse", f"refs/heads/{name}").decode().strip()
@@ -113,9 +121,22 @@ class Forge:
                     meta, name = line.split(b"\t", 1)
                     mode, _, sha = meta.decode().split()
                     entries.append({"path": name.decode(), "mode": mode, "sha": sha})
-                return (200, json.dumps({"tree": entries, "truncated": False}).encode())
+                page = int(dict(urllib.parse.parse_qsl(query))["page"])
+                part = entries[(page - 1) * self.page_size:page * self.page_size]
+                return (200, json.dumps({"tree": part, "total_count": len(entries),
+                                         "truncated": page * self.page_size < len(entries)}).encode())
             data = self.git("cat-file", "blob", oid)
             return (200, json.dumps({"encoding": "base64", "content": base64.b64encode(data).decode()}).encode())
+        except subprocess.CalledProcessError:
+            return (404, None)
+
+    def raw(self, gu, token, base=None):
+        """What the raw-file endpoint answers, for `weblinks._fetch_once`: a ref resolved as git does."""
+        try:
+            kind = self.git("cat-file", "-t", f"{gu.ref}:{gu.path.rstrip('/')}").strip()
+            if kind != b"blob":
+                return (404, None)
+            return (200, self.git("cat-file", "blob", f"{gu.ref}:{gu.path}").decode("utf-8-sig"))
         except subprocess.CalledProcessError:
             return (404, None)
 
@@ -147,7 +168,7 @@ def test_a_second_run_asks_only_for_the_head_and_the_root(forge, tmp_path):
     again = _reader(forge, tmp_path / "cache")
     assert again.read(_gu("docs/a.md"), "t")[0] == 200
     assert again.read(_gu("docs/sub/b.md"), "t") == (200, "# b\n")
-    assert sorted(c.split("/")[0] for c in forge.calls) == ["branches", "git"]   # head, root listing
+    assert sorted(c.split("/")[0] for c in forge.calls) == ["branches", "git", "tags"]   # head, root, no such tag
 
 
 def test_a_new_commit_is_seen_and_only_what_moved_is_downloaded(forge, tmp_path):
@@ -159,7 +180,7 @@ def test_a_new_commit_is_seen_and_only_what_moved_is_downloaded(forge, tmp_path)
     reader = _reader(forge, tmp_path / "cache")
     assert reader.read(_gu("other/c.md"), "t") == (200, "# c, changed\n")
     assert reader.read(_gu("docs/a.md"), "t")[0] == 200
-    assert len(forge.calls) == 4   # head, root, the `other` tree, the new blob
+    assert len(forge.calls) == 5   # tag, head, root, the `other` tree, the new blob
 
 
 def test_a_deleted_file_is_not_answered_from_the_cache(forge, tmp_path):
@@ -175,10 +196,10 @@ def test_a_token_that_lost_access_gets_nothing_from_the_cache(forge, tmp_path):
     assert _reader(forge, tmp_path / "cache").read(_gu("docs/a.md"), "t") is None
 
 
-def test_a_commit_link_and_a_folder_link(forge, tmp_path):
+def test_a_folder_link_and_what_is_left_to_the_fetcher(forge, tmp_path):
     head = forge.git("rev-parse", "HEAD").decode().strip()
     reader = _reader(forge, tmp_path / "cache")
-    assert reader.read(_gu("docs/sub/b.md", head, "commit"), "t") == (200, "# b\n")
+    assert reader.read(_gu("docs/sub/b.md", head, "commit"), "t") is None
     assert reader.read(_gu("docs/sub"), "t") == (200, "# folder\n")
     assert reader.read(_gu("docs/sub/"), "t") == (200, "# folder\n")
     assert reader.read(_gu("other"), "t") is None            # a folder without README: the fetcher judges it
@@ -197,12 +218,12 @@ def test_a_symlink_is_left_to_the_fetcher(forge, tmp_path):
 def test_a_damaged_entry_is_a_miss_not_an_answer(forge, tmp_path):
     cache = tmp_path / "cache"
     _reader(forge, cache).read(_gu("docs/a.md"), "t")
-    stored = [p for p in (cache / "objects").rglob("*") if p.is_file()]
+    stored = [p for p in (cache / "darnlink-web-objects").rglob("*") if p.is_file()]
     for p in stored:
         p.write_bytes(b"forged")
     forge.calls.clear()
     assert _reader(forge, cache).read(_gu("docs/a.md"), "t")[1].startswith("---\nuuid:")
-    assert len(forge.calls) == 4                             # head, root, the `docs` tree and the blob again
+    assert len(forge.calls) == 5                     # tag, head, root, the `docs` tree and the blob again
 
 
 def test_a_listing_that_lost_an_entry_is_refused(forge, tmp_path):
@@ -210,7 +231,7 @@ def test_a_listing_that_lost_an_entry_is_refused(forge, tmp_path):
 
     def short(server, base, route, token):
         status, body = real(server, base, route, token)
-        if "/git/trees/" in route and len(forge.calls) > 2:   # a subtree, not the root
+        if "/git/trees/" in route and len(forge.calls) > 3:   # a subtree, not the root
             found = json.loads(body)
             found["tree"] = found["tree"][:-1]
             body = json.dumps(found).encode()
@@ -253,7 +274,7 @@ def test_the_command_line_keeps_the_cache_between_runs(forge, tmp_path, monkeypa
         assert _run_web_check_cli([str(tree), "--online", "--forgejo", HOST],
                                   fetcher=lambda gu, t: pytest.fail("the store should have answered")) == 0
         asked.append(len(forge.calls))
-    assert asked == [4, 2]
+    assert asked == [5, 3]
 
 
 def test_an_unusable_cache_only_costs_the_reuse(tmp_path, capsys):
@@ -263,3 +284,123 @@ def test_an_unusable_cache_only_costs_the_reuse(tmp_path, capsys):
                              str(tmp_path / "file")], fetcher=lambda gu, t: (200, "# x\n"))
     assert rc == 0
     assert "cannot be used" in capsys.readouterr().err
+
+
+# --- the cache may only save work: same findings, same exit code ----------------------------------
+
+def _linked_tree(tree: Path) -> None:
+    _w(tree / "p.md", f"[ok]({BASE}/other/c.md)\n[anchorable]({BASE}/docs/a.md)\n[gone]({BASE}/docs/gone.md)\n"
+                      f"[wrong]({BASE}/docs/a.md) <!-- web-uuid: 11111111-2222-3333-4444-555555555555 -->\n"
+                      f"[folder]({BASE}/docs/sub)\n")
+
+
+def _report(tree: Path, capsys, *extra):
+    wl._forgejo_unreachable.clear()
+    rc = _run_web_check_cli([str(tree), "--online", "--json", "--forgejo", HOST, *extra])
+    out = json.loads(capsys.readouterr().out)
+    return rc, [(f["kind"], f["href"], f["detail"]) for f in out["findings"]]
+
+
+@pytest.mark.parametrize("failing", [None, "/git/trees/", "/git/blobs/", "/branches/", "/tags/"])
+def test_the_cache_changes_no_finding_even_when_its_routes_fail(forge, tmp_path, monkeypatch, capsys, failing):
+    _linked_tree(tmp_path / "tree")
+    monkeypatch.setattr(wl, "_fetch_once", forge.raw)
+    monkeypatch.setattr(wl, "_forgejo_repo_accessible", _Probe())
+    monkeypatch.setattr(wl.time, "sleep", lambda s: None)
+
+    def api(server, base, route, token):
+        return (-1, None) if failing and failing in route else forge.api(server, base, route, token)
+
+    monkeypatch.setattr(fo, "_api_once", api)
+    monkeypatch.setenv("FORGEJO_TOKEN", "t")
+    plain = _report(tmp_path / "tree", capsys)
+    assert plain[0] == 4 and {k for k, _, _ in plain[1]} >= {"web_not_found", "web_mismatch", "web_anchor"}
+    for _ in range(2):   # cold, then warm
+        assert _report(tmp_path / "tree", capsys, "--cache", str(tmp_path / "cache")) == plain
+        assert not wl._forgejo_unreachable
+
+
+def test_a_branch_with_a_tag_of_the_same_name_is_left_to_the_fetcher(forge, tmp_path):
+    forge.git("tag", "main")
+    assert _reader(forge, tmp_path / "cache").read(_gu("docs/a.md"), "t") is None
+
+
+def test_a_listing_is_read_through_all_its_pages(forge, tmp_path):
+    forge.page_size = 1
+    assert _reader(forge, tmp_path / "cache").read(_gu("docs/sub/b.md"), "t") == (200, "# b\n")
+
+
+def test_a_cache_pointed_at_a_git_directory_leaves_its_objects_alone(forge, tmp_path):
+    loose = [p for p in (forge.repo / ".git" / "objects").rglob("*") if p.is_file()]
+    old = time.time() - fo.MAX_UNUSED_SECONDS - 60
+    for p in loose:
+        os.utime(p, (old, old))
+    fo.ObjectStore(forge.repo / ".git").prune()
+    assert loose and all(p.exists() for p in loose)
+
+
+def test_forgejo_destinations_are_read_together_and_github_ones_are_not(tmp_path):
+    _w(tmp_path / "p.md", "".join(f"[f{i}]({BASE}/docs/{i}.md)\n" for i in range(5))
+                          + "".join(f"[g{i}](https://github.com/acme/x/blob/main/{i}.md)\n" for i in range(4)))
+    together = threading.Barrier(4, timeout=10)
+    lock, running, peak = threading.Lock(), [0], [0]
+
+    def fetcher(gu, token):
+        if gu.forge is not None:
+            if threading.current_thread() is not threading.main_thread():
+                together.wait()      # breaks, and fails the test, unless four are in flight at once
+            return (200, "# x\n")
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+        time.sleep(0.01)
+        with lock:
+            running[0] -= 1
+        return (200, "# x\n")
+
+    findings, _ = check_web_links_online(tmp_path, None, fetcher, forgejo=SERVER, jobs=4)
+    assert len(findings) == 9 and peak[0] == 1
+
+
+@pytest.mark.parametrize("failing", ["every concurrent read", "one concurrent read"])
+def test_reading_ahead_cannot_change_a_verdict(tmp_path, monkeypatch, failing):
+    """A server that times out only under concurrent load: the serial run's findings, exactly."""
+    _w(tmp_path / "p.md", "".join(f"[f{i}]({BASE}/docs/{i}.md)\n" for i in range(60)))
+    ahead = []
+
+    def fetch_once(gu, token, base=None):
+        if threading.current_thread() is not threading.main_thread():
+            ahead.append(gu.path)
+            if failing == "every concurrent read" or gu.path == "docs/7.md":
+                return (-1, None)
+        missing = f"{gu.ref}/{gu.path}".startswith("main/docs/9.md")   # every reading of that one link
+        return (404, None) if missing else (200, "# x\n")
+
+    monkeypatch.setattr(wl, "_fetch_once", fetch_once)
+    monkeypatch.setattr(wl, "_forgejo_repo_accessible", _Probe())
+    monkeypatch.setattr(wl.time, "sleep", lambda s: None)
+    wl._forgejo_unreachable.clear()
+
+    def run(jobs):
+        findings, _ = check_web_links_online(tmp_path, None, wl.default_fetcher, forgejo=SERVER,
+                                             forgejo_token="t", jobs=jobs)
+        return [(f.kind, f.href, f.detail) for f in findings]
+
+    serial = run(1)
+    assert not ahead and [k for k, _, _ in serial].count("web_not_found") == 1
+    assert run(4) == serial
+    assert not wl._forgejo_unreachable
+    if failing == "every concurrent read":
+        assert len(set(ahead)) <= wl._AHEAD_FAILURES + 4      # the server is then left alone
+    else:
+        assert len(set(ahead)) >= 59                          # one slow read costs only itself
+
+
+class _Probe:
+    """A repository probe that always answers "readable", with the cache API of the real one."""
+
+    def __call__(self, *a):
+        return True
+
+    def cache_clear(self):
+        pass

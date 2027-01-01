@@ -635,6 +635,14 @@ def _forgejo_repo_accessible(server: ForgejoServer, base: str, owner: str, repo:
 #: proves the name reaches the server. `_forgejo_unreachable.clear()` resets it (tests do).
 _forgejo_unreachable: set = set()
 
+#: Per-thread stand-in for the set above while destinations are read ahead (`_prefetch`).
+_ahead = threading.local()
+
+
+def _unreachable_names() -> set:
+    names = getattr(_ahead, "unreachable", None)
+    return _forgejo_unreachable if names is None else names
+
 
 def _default_attempts() -> int:
     try:
@@ -719,12 +727,13 @@ def _fetch_forgejo(gu: GithubUrl, token: Optional[str], attempts: int,
     locally. Anything else leaves the original 404 in place, and with it the repo probe below:
     a folder without a README.md is judged exactly as before."""
     assert gu.forge is not None
+    unreachable = _unreachable_names()
     for base in gu.forge.bases:
-        if base in _forgejo_unreachable:
+        if base in unreachable:
             continue
         status, text = _with_retries(lambda: _fetch_once(gu, token, base), attempts, sleep)
         if status == -1:
-            _forgejo_unreachable.add(base)
+            unreachable.add(base)
             continue
         if status == 404:
             for alt in _longer_refs(gu):
@@ -795,27 +804,76 @@ class Once:
         return future.result()
 
 
-def _read_once(fetcher: "Fetcher") -> "Fetcher":
+#: Reads ahead that may fail before the rest are left to the serial pass.
+_AHEAD_FAILURES = 10
+
+
+def _read_once(fetcher: "Fetcher", known: Optional[dict] = None) -> "Fetcher":
     """`fetcher`, asked once per destination and token: two hrefs that differ only in their fragment, or in
-    the name of the forge they were written with, are one read when they parse to the same destination."""
+    the name of the forge they were written with, are one read when they parse to the same destination.
+    `known` holds what `_prefetch` already read."""
     once = Once()
-    return lambda gu, token: once((gu, token), lambda: fetcher(gu, token))
+    known = {} if known is None else known
+
+    def read(gu, token):
+        found = known.get((gu, token))
+        return found if found is not None else once((gu, token), lambda: fetcher(gu, token))
+
+    return read
 
 
 def _prefetch(fetcher: "Fetcher", hrefs: Iterable[str], forgejo: Sequence[ForgejoServer],
-              token: Optional[str], forgejo_token: Optional[str], jobs: int) -> None:
-    """Fill a `_read_once` fetcher with every destination `hrefs` name, `jobs` at a time. The checks that
-    follow stay serial and in order, so what is reported does not depend on `jobs`."""
+              forgejo_token: Optional[str], jobs: int) -> dict:
+    """Read ahead, `jobs` at a time, the declared-Forgejo destinations `hrefs` name, and return those that
+    answered 200. Concurrency must not be able to change a verdict, so this may only save work:
+
+    - Only a 200 is kept. Everything else is asked again by the serial pass, which judges it as it always has.
+    - A name that stops answering here is not remembered: a loaded server times some reads out, and one such
+      name marked unreachable would leave every later link unread, which does not fail the gate.
+    - After `_AHEAD_FAILURES` reads that got no answer (or 429, or 5xx) the server is left alone.
+
+    GitHub destinations are not read ahead: concurrent reads invite its secondary rate limit, which answers
+    403, and a 403 is read as "cannot look"."""
     if jobs <= 1:
-        return
+        return {}
     wanted: Dict[Tuple[GithubUrl, Optional[str]], None] = {}
     for href in hrefs:
         gu = parse_github_url(href, forgejo)
-        if gu is not None:
-            wanted[(gu, forgejo_token if gu.forge is not None else token)] = None
+        if gu is not None and gu.forge is not None:
+            wanted[(gu, forgejo_token)] = None
+    if not wanted:
+        return {}
+    known: dict = {}
+    failures: list = []
+
+    def keep(job, result) -> None:
+        status = result[0]
+        if status == 200:
+            known[job] = result
+        elif status in (-1, 429) or status >= 500:
+            failures.append(status)
+
+    # One read of each server alone, first: it finds the names that do not resolve from here.
+    first = {job[0].forge: job for job in reversed(list(wanted))}
+    for job in first.values():
+        keep(job, fetcher(*job))
+    dead = frozenset(_forgejo_unreachable)
+
+    def ahead(job) -> None:
+        if len(failures) >= _AHEAD_FAILURES:
+            return
+        _ahead.unreachable = set(dead)
+        try:
+            keep(job, fetcher(*job))
+        finally:
+            _ahead.unreachable = None
+
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for _ in pool.map(lambda job: fetcher(*job), wanted):
+        for _ in pool.map(ahead, [job for job in wanted if job not in first.values()]):
             pass
+    # A repository probe that failed in passing was cached as "readable"; ask it again when it matters.
+    _forgejo_repo_accessible.cache_clear()
+    return known
 
 
 # --- Findings (a view over the single-URL fetch; not a new core model) ---
@@ -1312,7 +1370,8 @@ def check_web_links_online(
         excludes = DEFAULT_EXCLUDES
     cache: Dict[str, Tuple[int, Optional[str]]] = {}  # href -> (status, text)
     anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}  # href -> what `_destination_anchors` read
-    fetcher = _read_once(fetcher)
+    known: dict = {}
+    direct, fetcher = fetcher, _read_once(fetcher, known)
     schemas = _RemoteSchemas(fetcher)
     findings: List[WebFinding] = []
     edits: Dict[Path, str] = {}
@@ -1338,8 +1397,8 @@ def check_web_links_online(
         if links:
             scanned.append((f, content, filtered, links))
 
-    _prefetch(fetcher, (link.href for _, _, _, links in scanned for link in links),
-              forgejo, token, forgejo_token, jobs)
+    known.update(_prefetch(direct, (link.href for _, _, _, links in scanned for link in links),
+                           forgejo, forgejo_token, jobs))
 
     for f, content, filtered, links in scanned:
         pieces: List[str] = []
@@ -1377,10 +1436,10 @@ def check_listed_urls_online(
     reported against the entry's `file`, relative to `root`. Deterministic given (entries + fetcher responses)."""
     cache: Dict[str, Tuple[int, Optional[str]]] = {}
     anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}
-    fetcher = _read_once(fetcher)
+    known: dict = _prefetch(fetcher, (e.url for e in entries), forgejo, forgejo_token, jobs)
+    fetcher = _read_once(fetcher, known)
     check_one = _link_checker(token, fetcher, owners, own, forgejo, forgejo_token, own_verifiable,
                               cache, anchors, _RemoteSchemas(fetcher))
-    _prefetch(fetcher, (e.url for e in entries), forgejo, token, forgejo_token, jobs)
     findings: List[WebFinding] = []
     for e in entries:
         fnd = check_one(WebLink("", e.url, None, 0, 0, report_only=True, listed_field=e.field), root / e.file, False)

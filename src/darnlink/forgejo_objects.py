@@ -22,6 +22,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
@@ -35,10 +36,13 @@ _TREE_MODE = "040000"
 
 
 class ObjectStore:
-    """`<root>/objects/<first two hex>/<rest>`, each file the body of one git object."""
+    """`<root>/darnlink-web-objects/<first two hex>/<rest>`, each file the body of one git object.
+
+    The folder has a name of its own on purpose: this is the layout of git's loose objects, so a plain
+    `objects/` under a `--cache` pointing at a repository would let pruning delete that repository's."""
 
     def __init__(self, root: Path) -> None:
-        self.objects = Path(root) / "objects"
+        self.objects = Path(root) / "darnlink-web-objects"
         self.objects.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.objects, 0o700)
 
@@ -72,6 +76,7 @@ class ObjectStore:
         path = self._path(oid)
         if path is None or not self._matches(kind, oid, body):
             return False
+        tmp = None
         try:
             path.parent.mkdir(mode=0o700, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")   # 0600
@@ -79,7 +84,12 @@ class ObjectStore:
                 out.write(body)
             os.replace(tmp, path)
         except OSError:
-            pass   # a full or read-only disk costs the reuse, never the answer
+            # A full or read-only disk costs the reuse, never the answer.
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
         return True
 
     def prune(self, now: Optional[float] = None) -> None:
@@ -115,30 +125,56 @@ def _api_once(server: "w.ForgejoServer", base: str, route: str, token: Optional[
         return (-1, None)
 
 
+#: After this many requests of the git routes with no answer, the cache stops asking that name.
+_UNANSWERED_LIMIT = 3
+
+
 class ForgejoObjects:
-    def __init__(self, store: ObjectStore, api: Optional[Callable] = None, sleep=time.sleep) -> None:
+    def __init__(self, store: ObjectStore, api: Optional[Callable] = None, sleep: Optional[Callable] = None) -> None:
         self._store = store
         self._api = api or _api_once
-        self._sleep = sleep
+        self._sleep = sleep or time.sleep
         self._once = w.Once()
+        #: Requests of THESE routes that got no answer, per name. Never added to the fetcher's set of
+        #: unreachable names: a slow tree listing must not leave every later link unread.
+        self._unanswered: Counter = Counter()
+
+    def _get(self, server, route: str, token: Optional[str],
+             absent_is_normal: bool = False) -> Tuple[int, Optional[bytes]]:
+        """The first name that answers decides; -1 when none does. With `absent_is_normal`, a 404 is the
+        answer expected and is not retried as the transient one the fetcher allows for."""
+        for base in server.bases:
+            if base in w._unreachable_names() or self._unanswered[base] >= _UNANSWERED_LIMIT:
+                continue
+            def ask(base=base):
+                status, body = self._api(server, base, route, token)
+                return (status, body) if not (absent_is_normal and status == 404) else (0, None)
+
+            status, body = w._with_retries(ask, w._default_attempts(), self._sleep)
+            if status == 0:
+                return (404, None)
+            if status != -1:
+                return (status, body)
+            self._unanswered[base] += 1
+        return (-1, None)
 
     def _json(self, server, route: str, token: Optional[str]) -> Optional[dict]:
-        for base in server.bases:
-            if base in w._forgejo_unreachable:
-                continue
-            status, body = w._with_retries(lambda: self._api(server, base, route, token),
-                                           w._default_attempts(), self._sleep)
-            if status == -1:
-                w._forgejo_unreachable.add(base)
-                continue
-            if status != 200 or body is None:
-                return None
-            try:
-                found = json.loads(body)
-            except ValueError:
-                return None
-            return found if isinstance(found, dict) else None
-        return None
+        status, body = self._get(server, route, token)
+        if status != 200 or body is None:
+            return None
+        try:
+            found = json.loads(body)
+        except ValueError:
+            return None
+        return found if isinstance(found, dict) else None
+
+    def _head(self, server, repo: str, name: str, token) -> Optional[str]:
+        """The commit a branch points at, or None when the ref is not plainly that branch: with a tag of
+        the same name, which of the two the raw-file endpoint serves is the server's business."""
+        if self._get(server, f"{repo}/tags/{name}", token, absent_is_normal=True)[0] != 404:
+            return None
+        found = self._json(server, f"{repo}/branches/{name}", token)
+        return ((found or {}).get("commit") or {}).get("id")
 
     def _listing(self, server, repo: str, oid: str, token) -> Optional[list]:
         """Every entry of one tree, following the API's pages."""
@@ -204,17 +240,14 @@ class ForgejoObjects:
             return None
 
     def _read(self, gu: "w.GithubUrl", token: Optional[str]) -> Optional[Tuple[int, str]]:
-        if gu.forge is None or gu.ref_kind not in ("branch", "commit"):
+        if gu.forge is None or gu.ref_kind != "branch":
             return None
         q = urllib.parse.quote
         server = gu.forge
         repo = f"{q(gu.owner, safe='%')}/{q(gu.repo, safe='%')}"
-        commit = urllib.parse.unquote(gu.ref)
-        if gu.ref_kind == "branch":
-            name = q(commit, safe="")
-            head = self._once((server, repo, "branch", name, token),
-                              lambda: self._json(server, f"{repo}/branches/{name}", token))
-            commit = ((head or {}).get("commit") or {}).get("id")
+        name = q(urllib.parse.unquote(gu.ref), safe="")
+        commit = self._once((server, repo, "branch", name, token),
+                            lambda: self._head(server, repo, name, token))
         if not commit or any(c not in "0123456789abcdef" for c in commit):
             return None
 
