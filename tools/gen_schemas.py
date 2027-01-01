@@ -25,8 +25,11 @@ LinkML source: it comes from the `KEYS` table in `darnlink/gate_config.py`, whic
 run-time check `darnlink gate-config`, so the two cannot disagree. `tests/test_gate_config.py` fails
 if that committed copy drifts; that test needs no LinkML, so it runs on every CI agent.
 
+The third, `urls_from.schema.json` (the list `web-check --urls-from` reads, feature 030), comes from
+`darnlink/urls_from.py` the same way, and `tests/test_web_urls_from.py` fails if it drifts.
+
 Usage:
-    uv run --extra dev python tools/gen_schemas.py           # rewrite both JSON Schemas
+    uv run --extra dev python tools/gen_schemas.py           # rewrite the JSON Schemas
     uv run --extra dev python tools/gen_schemas.py --check   # exit 1 if a committed copy drifted
 """
 
@@ -42,6 +45,7 @@ SCHEMA_DIR = ROOT / "src" / "darnlink" / "schemas" / "v1"
 LINKML_SOURCE = SCHEMA_DIR / "darnlink_types.linkml.yaml"
 JSON_OUTPUT = SCHEMA_DIR / "darnlink_types.schema.json"
 GATE_CONFIG_OUTPUT = SCHEMA_DIR / "gate_config.schema.json"
+URLS_FROM_OUTPUT = SCHEMA_DIR / "urls_from.schema.json"
 
 # The only base type the published types use today. Another one is a deliberate change: add its
 # JSON form here rather than guess it.
@@ -106,13 +110,21 @@ def generate_gate_config() -> str:
     return render_gate_config_schema()
 
 
+def generate_urls_from() -> str:
+    """Return the JSON Schema text of a `web-check --urls-from` list (feature 030), from `darnlink.urls_from`."""
+    from darnlink.urls_from import render_urls_from_schema
+
+    return render_urls_from_schema()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true",
                         help="do not write; exit 1 if a committed JSON Schema differs")
     args = parser.parse_args(argv)
     stale = 0
-    for output, make in ((JSON_OUTPUT, generate), (GATE_CONFIG_OUTPUT, generate_gate_config)):
+    for output, make in ((JSON_OUTPUT, generate), (GATE_CONFIG_OUTPUT, generate_gate_config),
+                         (URLS_FROM_OUTPUT, generate_urls_from)):
         fresh = make()
         current = output.read_text(encoding="utf-8") if output.exists() else None
         if current == fresh:

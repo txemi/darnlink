@@ -609,6 +609,14 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "network: needs at least one --forgejo and cannot be combined with "
                              "--online. Exit 0 when the list was made, even if empty; 1 on a usage "
                              "error")
+    parser.add_argument("--urls-from", metavar="FILE", default=None,
+                        help="(feature 030) verify the web links listed in FILE instead of walking the tree's "
+                             ".md files: a JSON object {\"urls\": [{\"url\", \"file\", \"field\"}]} "
+                             "(schema: schemas/v1/urls_from.schema.json), written by a tool that knows where "
+                             "URLs live outside Markdown. Each entry is checked like a Markdown web link and "
+                             "reported against its file; it is never anchored. Needs --online; PATH is still "
+                             "the repository root (own repo, pending branches). An invalid list exits 1 "
+                             "before any network call")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args(argv)
 
@@ -618,6 +626,22 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
         return 1
     if args.links_to is not None:
         return _run_links_to(root, args)
+    listed = None
+    if args.urls_from is not None:
+        if not args.online:
+            print("error: --urls-from requires --online (verifying a listed URL means fetching it)",
+                  file=sys.stderr)
+            return 1
+        if args.own_max is not None:
+            print("error: --own-max cannot be combined with --urls-from: a listed URL is report-only, so it is "
+                  "never web_own_no_uuid and the budget would always read as unused", file=sys.stderr)
+            return 1
+        from .urls_from import load_urls_from
+        listed, problems = load_urls_from(Path(args.urls_from))
+        if problems:
+            for problem in problems:
+                print(f"error: --urls-from {args.urls_from}: {problem}", file=sys.stderr)
+            return 1
     if args.write and not args.online:
         print("error: --write requires --online (there is nothing to anchor without fetching)", file=sys.stderr)
         return 1
@@ -747,11 +771,19 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
             print(f"  note: integration branch `{rama}` contains `/`: web links read the ref as a "
                   "single path segment, so it never matches and its links are judged as broken.",
                   file=sys.stderr)
-    findings, edits = check_web_links_online(root, token, fetcher or default_fetcher, block_markers,
-                                             excludes, owners, out_of_root=web_out_of_root,
-                                             include_mermaid=args.include_mermaid, own=own,
-                                             forgejo=forgejo, forgejo_token=forgejo_token,
-                                             own_verifiable=args.own_verifiable)
+    if listed is not None:
+        # Feature 030: the listed URLs replace the walk; report-only, so `edits` stays empty.
+        from .weblinks import check_listed_urls_online
+        findings = check_listed_urls_online(root, listed, token, fetcher or default_fetcher, owners, own=own,
+                                            forgejo=forgejo, forgejo_token=forgejo_token,
+                                            own_verifiable=args.own_verifiable)
+        edits = {}
+    else:
+        findings, edits = check_web_links_online(root, token, fetcher or default_fetcher, block_markers,
+                                                 excludes, owners, out_of_root=web_out_of_root,
+                                                 include_mermaid=args.include_mermaid, own=own,
+                                                 forgejo=forgejo, forgejo_token=forgejo_token,
+                                                 own_verifiable=args.own_verifiable)
     ok = [x for x in findings if x.kind == "web_ok"]
     anchors = [x for x in findings if x.kind == "web_anchor"]
     mismatch = [x for x in findings if x.kind == "web_mismatch"]
@@ -789,6 +821,8 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
             # the two payloads were byte-identical, so the machine surface could not tell them apart.
             "own_max": args.own_max,
             "out_of_root_links": [str(p_) for p_ in web_out_of_root],
+            # Feature 030 (FR-005): which list replaced the walk, and how long it was.
+            **({"urls_from": args.urls_from, "listed": len(listed)} if listed is not None else {}),
             "findings": [{"kind": x.kind, "file": str(x.file), "href": x.href,
                           "detail": x.detail, "anchored_uuid": x.anchored_uuid} for x in findings],
         }, indent=2))
@@ -899,7 +933,8 @@ def _run_links_to(root: Path, args) -> int:
                                          ("--own-max", args.own_max is not None),
                                          ("--own-verifiable", args.own_verifiable),
                                          ("--default-branch", args.default_branch is not None),
-                                         ("--pending-branch", bool(args.pending_branch))) if on]
+                                         ("--pending-branch", bool(args.pending_branch)),
+                                         ("--urls-from", args.urls_from is not None)) if on]
     if online_only:
         print(f"error: --links-to never touches the network and cannot be combined with "
               f"{', '.join(online_only)}", file=sys.stderr)
