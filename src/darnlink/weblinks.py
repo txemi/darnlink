@@ -383,6 +383,9 @@ class WebLink:
     #: the URL alone; this is what an anchoring rewrite puts back, so it changes nothing but the
     #: comment it adds. Empty for an item that is never written (a diagram destination).
     inner: str = ""
+    #: Feature 030 -- the producer's `field` of a link handed in by `web-check --urls-from`, which lives outside
+    #: Markdown. Such a link is always `report_only` (there is no Markdown to anchor); this names where it was.
+    listed_field: Optional[str] = None
 
 
 def find_mermaid_web_links(content: str, ignore: Sequence[Span] = ()) -> List[WebLink]:
@@ -1061,6 +1064,10 @@ def _classify(link: WebLink, gu: Optional[GithubUrl], status: int, dest_uuid: Op
         # so never assigning it makes a corrupted diagram unreachable from ANY caller, present or
         # future. The destination is still watched -- 404 and mismatch were decided above, and a dead
         # link inside a drawing is exactly what this feature exists to surface.
+        if link.listed_field is not None:
+            return WebFinding("web_ok", f, link.href,
+                              f"destination reachable; listed by --urls-from (field {link.listed_field}), "
+                              "outside Markdown, so never anchored")
         return WebFinding("web_ok", f, link.href,
                           "destination reachable; inside a diagram, so never anchored — a diagram "
                           "comments with %% and the anchor is an HTML comment, which would render "
@@ -1187,6 +1194,37 @@ def _destination_anchors(gu: GithubUrl, text: str, token: Optional[str],
     return status, [uuid] if uuid else []
 
 
+def _link_checker(token, fetcher, owners, own, forgejo, forgejo_token, own_verifiable, cache, anchors, schemas):
+    """The per-link check shared by the Markdown walk and `--urls-from` (feature 030): fetch the destination once
+    per URL (`cache`, `anchors` and `schemas` are the run's shared state) and classify it. One function, so a
+    listed URL is judged by exactly the rules of a Markdown link, never by a copy of them."""
+    def check_one(link: WebLink, f: Path, filtered: bool) -> WebFinding:
+        gu = parse_github_url(link.href, forgejo)
+        if gu is None:
+            return _classify(link, None, 0, None, bool(token), f, owners, own=own)
+        link_token = forgejo_token if gu.forge is not None else token
+        have_token = bool(link_token)
+        if link.href not in cache:
+            cache[link.href] = fetcher(gu, link_token)
+        status, text = cache[link.href]
+        # `lstrip("\ufeff")` as well as the `utf-8-sig` decode in `_fetch_once`, and not instead of
+        # it: the decode fixes the wire, this fixes the TEXT, whatever produced it. A BOM in front
+        # of the `---` hides the frontmatter, and 016 turns that from an unhelpful
+        # `web_unverifiable` into an exit 4 telling you to add a uuid the file already has.
+        # Feature 022: the destination's whole-file anchors, by the rules of a local target.
+        if status == 200 and text is not None:
+            if link.href not in anchors:
+                anchors[link.href] = _destination_anchors(gu, text, link_token, schemas)
+            dest_fm_status, uuids = anchors[link.href]
+            # A file may declare two whole-file anchors (a typed field and its `#---` block): either one is it.
+            dest_uuid = link.uuid if link.uuid in uuids else (uuids[0] if uuids else None)
+        else:
+            dest_fm_status, dest_uuid = None, None
+        return _classify(link, gu, status, dest_uuid, have_token, f, owners, dest_fm_status, filtered,
+                         own=own, own_verifiable=own_verifiable)
+    return check_one
+
+
 def check_web_links_online(
     root: Path,
     token: Optional[str] = None,
@@ -1226,6 +1264,9 @@ def check_web_links_online(
     findings: List[WebFinding] = []
     edits: Dict[Path, str] = {}
 
+    check_one = _link_checker(token, fetcher, owners, own, forgejo, forgejo_token, own_verifiable,
+                              cache, anchors, schemas)
+
     # `out_of_root` reaches the report: this axis walks the tree on its own, so not collecting it
     # here would leave it silent exactly where nobody reads by eye -- the round-2 failure again.
     for f in iter_markdown_files(root, excludes, out_of_root=out_of_root):
@@ -1246,31 +1287,7 @@ def check_web_links_online(
         cursor = 0
         changed = False
         for link in links:
-            gu = parse_github_url(link.href, forgejo)
-            if gu is None:
-                findings.append(_classify(link, None, 0, None, bool(token), f, owners,
-                                          own=own))
-                continue
-            link_token = forgejo_token if gu.forge is not None else token
-            have_token = bool(link_token)
-            if link.href not in cache:
-                cache[link.href] = fetcher(gu, link_token)
-            status, text = cache[link.href]
-            # `lstrip("\ufeff")` as well as the `utf-8-sig` decode in `_fetch_once`, and not instead of
-            # it: the decode fixes the wire, this fixes the TEXT, whatever produced it. A BOM in front
-            # of the `---` hides the frontmatter, and 016 turns that from an unhelpful
-            # `web_unverifiable` into an exit 4 telling you to add a uuid the file already has.
-            # Feature 022: the destination's whole-file anchors, by the rules of a local target.
-            if status == 200 and text is not None:
-                if link.href not in anchors:
-                    anchors[link.href] = _destination_anchors(gu, text, link_token, schemas)
-                dest_fm_status, uuids = anchors[link.href]
-                # A file may declare two whole-file anchors (a typed field and its `#---` block): either one is it.
-                dest_uuid = link.uuid if link.uuid in uuids else (uuids[0] if uuids else None)
-            else:
-                dest_fm_status, dest_uuid = None, None
-            fnd = _classify(link, gu, status, dest_uuid, have_token, f, owners, dest_fm_status, filtered,
-                            own=own, own_verifiable=own_verifiable)
+            fnd = check_one(link, f, filtered)
             findings.append(fnd)
             if fnd.kind == "web_anchor" and fnd.anchored_uuid:
                 pieces.append(content[cursor:link.start])
@@ -1281,6 +1298,29 @@ def check_web_links_online(
             pieces.append(content[cursor:])
             edits[f] = "".join(pieces)
     return findings, edits
+
+
+def check_listed_urls_online(
+    root: Path,
+    entries: Sequence["ListedUrl"],
+    token: Optional[str] = None,
+    fetcher: Fetcher = default_fetcher,
+    owners: frozenset = frozenset(),
+    own: Optional["OwnRepo"] = None,
+    forgejo: Sequence[ForgejoServer] = (),
+    forgejo_token: Optional[str] = None,
+    own_verifiable: bool = False,
+) -> List[WebFinding]:
+    """Feature 030: verify the web links of a `--urls-from` list (`entries`, from `urls_from.load_urls_from`)
+    instead of walking the tree. Each entry is checked like a Markdown web link (same fetcher, cache, tokens and
+    classification), as a report-only link: it is never anchored and never produces an edit. Findings are
+    reported against the entry's `file`, relative to `root`. Deterministic given (entries + fetcher responses)."""
+    cache: Dict[str, Tuple[int, Optional[str]]] = {}
+    anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}
+    check_one = _link_checker(token, fetcher, owners, own, forgejo, forgejo_token, own_verifiable,
+                              cache, anchors, _RemoteSchemas(fetcher))
+    return [check_one(WebLink("", e.url, None, 0, 0, report_only=True, listed_field=e.field), root / e.file, False)
+            for e in entries]
 
 
 @dataclass(frozen=True)
