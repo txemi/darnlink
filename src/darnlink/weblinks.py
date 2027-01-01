@@ -26,16 +26,18 @@ import os
 import posixpath
 import re
 import stat
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections import Counter
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
-from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from .urls_from import ListedUrl
@@ -633,6 +635,14 @@ def _forgejo_repo_accessible(server: ForgejoServer, base: str, owner: str, repo:
 #: proves the name reaches the server. `_forgejo_unreachable.clear()` resets it (tests do).
 _forgejo_unreachable: set = set()
 
+#: Per-thread stand-in for the set above while destinations are read ahead (`_prefetch`).
+_ahead = threading.local()
+
+
+def _unreachable_names() -> set:
+    names = getattr(_ahead, "unreachable", None)
+    return _forgejo_unreachable if names is None else names
+
 
 def _default_attempts() -> int:
     try:
@@ -717,12 +727,13 @@ def _fetch_forgejo(gu: GithubUrl, token: Optional[str], attempts: int,
     locally. Anything else leaves the original 404 in place, and with it the repo probe below:
     a folder without a README.md is judged exactly as before."""
     assert gu.forge is not None
+    unreachable = _unreachable_names()
     for base in gu.forge.bases:
-        if base in _forgejo_unreachable:
+        if base in unreachable:
             continue
         status, text = _with_retries(lambda: _fetch_once(gu, token, base), attempts, sleep)
         if status == -1:
-            _forgejo_unreachable.add(base)
+            unreachable.add(base)
             continue
         if status == 404:
             for alt in _longer_refs(gu):
@@ -768,6 +779,109 @@ def default_fetcher(gu: GithubUrl, token: Optional[str], *,
     if status == 404 and token and not _repo_accessible(gu.owner, gu.repo, token):
         return (-2, None)  # 404 in a repo we cannot read -> ambiguous, let _classify mark unverifiable
     return (status, text)
+
+
+# --- One read per destination, several at a time (feature 031) ---
+
+class Once:
+    """`make()` once per key, also when several threads ask for the same key at the same time."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._results: Dict[object, Future] = {}
+
+    def __call__(self, key, make):
+        with self._lock:
+            future = self._results.get(key)
+            mine = future is None
+            if mine:
+                future = self._results[key] = Future()
+        if mine:
+            try:
+                future.set_result(make())
+            except BaseException as e:
+                future.set_exception(e)
+        return future.result()
+
+
+#: Reads ahead that may fail before the rest are left to the serial pass.
+_AHEAD_FAILURES = 10
+
+
+def _read_once(fetcher: "Fetcher", known: Optional[dict] = None) -> "Fetcher":
+    """`fetcher`, asked once per destination and token: two hrefs that differ only in their fragment, or in
+    the name of the forge they were written with, are one read when they parse to the same destination.
+    `known` holds what `_prefetch` already read."""
+    once = Once()
+    known = {} if known is None else known
+
+    def read(gu, token):
+        found = known.get((gu, token))
+        return found if found is not None else once((gu, token), lambda: fetcher(gu, token))
+
+    return read
+
+
+def _prefetch(fetcher: "Fetcher", hrefs: Iterable[str], forgejo: Sequence[ForgejoServer],
+              forgejo_token: Optional[str], jobs: int) -> dict:
+    """Read ahead, `jobs` at a time, the declared-Forgejo destinations `hrefs` name, and return those that
+    answered 200. Concurrency must not be able to change a verdict, so this may only save work:
+
+    - Only a 200 is kept. Everything else is asked again by the serial pass, which judges it as it always has.
+    - A name that stops answering here is not remembered: a loaded server times some reads out, and one such
+      name marked unreachable would leave every later link unread, which does not fail the gate.
+    - After `_AHEAD_FAILURES` reads that got no answer (or 5xx), or at the first 429, reading ahead stops.
+
+    GitHub destinations are not read ahead: concurrent reads invite its secondary rate limit, which answers
+    403, and a 403 is read as "cannot look"."""
+    if jobs <= 1:
+        return {}
+    wanted: Dict[Tuple[GithubUrl, Optional[str]], None] = {}
+    for href in hrefs:
+        gu = parse_github_url(href, forgejo)
+        if gu is not None and gu.forge is not None:
+            wanted[(gu, forgejo_token)] = None
+    if not wanted:
+        return {}
+    known: dict = {}
+    failures: list = []
+
+    def keep(job, result) -> None:
+        status = result[0]
+        if status == 200:
+            known[job] = result
+        elif status == 429:   # a server that limits requests: stop adding to them at once
+            failures.extend([status] * _AHEAD_FAILURES)
+        elif status == -1 or status >= 500:
+            failures.append(status)
+
+    # One read of each server alone, first: it finds the names that do not resolve from here. A server with
+    # several names is probed past any cache, because only the fetcher's own read remembers a dead one.
+    first = {job[0].forge: job for job in reversed(list(wanted))}
+    for forge, job in first.items():
+        probe = getattr(fetcher, "plain", fetcher) if len(forge.bases) > 1 else fetcher
+        keep(job, probe(*job))
+    dead = frozenset(_forgejo_unreachable)
+
+    def ahead(job) -> None:
+        nonlocal dead
+        if len(failures) >= _AHEAD_FAILURES:
+            return
+        _ahead.unreachable = set(dead)
+        try:
+            result = fetcher(*job)
+            keep(job, result)
+            if result[0] != -1:   # another name answered: the silent ones are the problem, not the load
+                dead = dead | _ahead.unreachable
+        finally:
+            _ahead.unreachable = None
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        for _ in pool.map(ahead, [job for job in wanted if job not in first.values()]):
+            pass
+    # A repository probe that failed in passing was cached as "readable"; ask it again when it matters.
+    _forgejo_repo_accessible.cache_clear()
+    return known
 
 
 # --- Findings (a view over the single-URL fetch; not a new core model) ---
@@ -1241,6 +1355,7 @@ def check_web_links_online(
     forgejo: Sequence[ForgejoServer] = (),
     forgejo_token: Optional[str] = None,
     own_verifiable: bool = False,
+    jobs: int = 1,
 ) -> Tuple[List[WebFinding], Dict[Path, str]]:
     """Fetch each web link's destination (once, cached per URL) and classify it. Returns the findings
     and the per-file rewritten content for any `web_anchor` (the caller writes it only under --write).
@@ -1263,6 +1378,8 @@ def check_web_links_online(
         excludes = DEFAULT_EXCLUDES
     cache: Dict[str, Tuple[int, Optional[str]]] = {}  # href -> (status, text)
     anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}  # href -> what `_destination_anchors` read
+    known: dict = {}
+    direct, fetcher = fetcher, _read_once(fetcher, known)
     schemas = _RemoteSchemas(fetcher)
     findings: List[WebFinding] = []
     edits: Dict[Path, str] = {}
@@ -1272,6 +1389,7 @@ def check_web_links_online(
 
     # `out_of_root` reaches the report: this axis walks the tree on its own, so not collecting it
     # here would leave it silent exactly where nobody reads by eye -- the round-2 failure again.
+    scanned = []   # (file, content, filtered, links): read whole first, so the fetches can overlap
     for f in iter_markdown_files(root, excludes, out_of_root=out_of_root):
         try:
             content = read_text_keep_newlines(f)
@@ -1284,8 +1402,13 @@ def check_web_links_online(
         blocks = ignored_spans(content, block_markers)
         ignore = blocks + code_spans(content)
         links = find_web_links(content, ignore, include_mermaid=include_mermaid, block_spans=blocks)
-        if not links:
-            continue
+        if links:
+            scanned.append((f, content, filtered, links))
+
+    known.update(_prefetch(direct, (link.href for _, _, _, links in scanned for link in links),
+                           forgejo, forgejo_token, jobs))
+
+    for f, content, filtered, links in scanned:
         pieces: List[str] = []
         cursor = 0
         changed = False
@@ -1313,6 +1436,7 @@ def check_listed_urls_online(
     forgejo: Sequence[ForgejoServer] = (),
     forgejo_token: Optional[str] = None,
     own_verifiable: bool = False,
+    jobs: int = 1,
 ) -> List[WebFinding]:
     """Feature 030: verify the web links of a `--urls-from` list (`entries`, from `urls_from.load_urls_from`)
     instead of walking the tree. Each entry is checked like a Markdown web link (same fetcher, cache, tokens and
@@ -1320,6 +1444,8 @@ def check_listed_urls_online(
     reported against the entry's `file`, relative to `root`. Deterministic given (entries + fetcher responses)."""
     cache: Dict[str, Tuple[int, Optional[str]]] = {}
     anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}
+    known: dict = _prefetch(fetcher, (e.url for e in entries), forgejo, forgejo_token, jobs)
+    fetcher = _read_once(fetcher, known)
     check_one = _link_checker(token, fetcher, owners, own, forgejo, forgejo_token, own_verifiable,
                               cache, anchors, _RemoteSchemas(fetcher))
     findings: List[WebFinding] = []

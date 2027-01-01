@@ -609,6 +609,14 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                              "network: needs at least one --forgejo and cannot be combined with "
                              "--online. Exit 0 when the list was made, even if empty; 1 on a usage "
                              "error")
+    parser.add_argument("--jobs", type=int, default=None, metavar="N",
+                        help="(feature 031) read up to N --forgejo destinations at a time (default: $DARNLINK_WEB_JOBS, "
+                             "else 4); GitHub is read one at a time. Only successful reads are taken ahead: everything else is "
+                             "judged by the serial pass")
+    parser.add_argument("--cache", metavar="DIR", default=None,
+                        help="(feature 031) keep the git objects of --forgejo destinations in DIR between runs "
+                             "(default: $DARNLINK_WEB_CACHE, else off). Every run still asks for each ref's "
+                             "current commit; only objects with the same id are reused. Only branch links use it")
     parser.add_argument("--urls-from", metavar="FILE", default=None,
                         help="(feature 030) verify the web links listed in FILE instead of walking the tree's "
                              ".md files: a JSON object {\"urls\": [{\"url\", \"file\", \"field\"}]} "
@@ -771,19 +779,48 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
             print(f"  note: integration branch `{rama}` contains `/`: web links read the ref as a "
                   "single path segment, so it never matches and its links are judged as broken.",
                   file=sys.stderr)
+    jobs = args.jobs
+    if jobs is None:
+        try:
+            jobs = int(os.environ.get("DARNLINK_WEB_JOBS") or 4)
+        except ValueError:
+            print("darnlink web-check: DARNLINK_WEB_JOBS is not a number", file=sys.stderr)
+            return 1
+    if jobs < 1:
+        print("darnlink web-check: --jobs must be 1 or more", file=sys.stderr)
+        return 1
+    fetcher = fetcher or default_fetcher
+    store = None
+    cache_dir = args.cache or os.environ.get("DARNLINK_WEB_CACHE")
+    if cache_dir and args.online:
+        from .forgejo_objects import ForgejoObjects, ObjectStore
+        try:
+            store = ObjectStore(Path(cache_dir).expanduser())
+        except (OSError, RuntimeError) as e:   # RuntimeError: an unknown `~user`
+            print(f"  note: cache `{cache_dir}` cannot be used ({e}): every destination is read from the "
+                  "forge", file=sys.stderr)
+        else:
+            objects, plain = ForgejoObjects(store), fetcher
+            fetcher = lambda gu, tok: objects.read(gu, tok) or plain(gu, tok)
+            fetcher.plain = plain   # reading ahead probes a server with several names through this
     if listed is not None:
         # Feature 030: the listed URLs replace the walk; report-only, so `edits` stays empty.
         from .weblinks import check_listed_urls_online
-        findings = check_listed_urls_online(root, listed, token, fetcher or default_fetcher, owners, own=own,
+        findings = check_listed_urls_online(root, listed, token, fetcher, owners, own=own,
                                             forgejo=forgejo, forgejo_token=forgejo_token,
-                                            own_verifiable=args.own_verifiable)
+                                            own_verifiable=args.own_verifiable, jobs=jobs)
         edits = {}
     else:
-        findings, edits = check_web_links_online(root, token, fetcher or default_fetcher, block_markers,
+        findings, edits = check_web_links_online(root, token, fetcher, block_markers,
                                                  excludes, owners, out_of_root=web_out_of_root,
                                                  include_mermaid=args.include_mermaid, own=own,
                                                  forgejo=forgejo, forgejo_token=forgejo_token,
-                                                 own_verifiable=args.own_verifiable)
+                                                 own_verifiable=args.own_verifiable, jobs=jobs)
+    if store is not None:
+        try:
+            store.prune()
+        except OSError:
+            pass
     ok = [x for x in findings if x.kind == "web_ok"]
     anchors = [x for x in findings if x.kind == "web_anchor"]
     mismatch = [x for x in findings if x.kind == "web_mismatch"]
