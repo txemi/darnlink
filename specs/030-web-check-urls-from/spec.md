@@ -59,8 +59,9 @@ makes `web-check` exit 1 (usage) before any network call. The message names the 
   `web_ok` detail names the entry's `field` and says it was listed by `--urls-from`.
 - **FR-004**: A URL that is not a file URL darnlink recognises (a pull request, an issue, another host) is
   `web_unverifiable`, as today: reported, not failing.
-- **FR-005**: Exit codes are unchanged: 4 on `web_not_found` or `web_mismatch` (or `web_own_unverifiable` under
-  `--own-verifiable`), 0 otherwise. `--json` reports the findings with the same fields, plus
+- **FR-005**: Exit codes are unchanged: 4 on `web_not_found` (or `web_own_unverifiable` under `--own-verifiable`;
+  a listed entry expects no uuid, so it is never `web_mismatch`), 0 otherwise. Every finding's detail names the
+  entry's field. `--json` reports the findings with the same fields, plus
   `"urls_from": <path>` and `"listed": <number of entries>`.
 - **FR-006**: No host of any real deployment appears in the code, the schema, the tests or the docs of this
   feature: the tests use `forge.example.test`.

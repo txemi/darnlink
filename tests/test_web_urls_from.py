@@ -89,6 +89,10 @@ BAD = [
     {"urls": [_entry(OK_URL, file="")]},
     {"urls": [_entry(OK_URL, field="a\nb")]},
     {"urls": [_entry(OK_URL, file=3)]},
+    # A trailing newline: Python's `$` would match before it, so the patterns end with a lookahead.
+    {"urls": [_entry(OK_URL + "\n")]},
+    {"urls": [_entry(OK_URL, file="a.yaml\n")]},
+    {"urls": [_entry(OK_URL, field="/u\n")]},
 ]
 
 
@@ -128,7 +132,8 @@ def test_each_entry_is_judged_like_a_markdown_link_and_reported_against_its_file
     assert [(f.kind, f.file) for f in findings] == [
         ("web_ok", tmp_path / "data/a.yaml"), ("web_not_found", tmp_path / "data/b.yaml"),
         ("web_unverifiable", tmp_path / "data/c.yaml")]
-    assert "--urls-from" in findings[0].detail and "/a" in findings[0].detail
+    assert all("--urls-from" in f.detail for f in findings)
+    assert ["/a" in findings[0].detail, "/b" in findings[1].detail, "/c" in findings[2].detail] == [True] * 3
 
 
 def test_a_listed_url_is_never_anchored_even_without_a_uuid_in_its_destination(tmp_path):
@@ -187,3 +192,10 @@ def test_an_invalid_list_exits_1_before_any_fetch(tmp_path, capsys):
     listing = _write_list(tmp_path, [_entry("docs/a.md")])
     assert _run_web_check_cli(_args(tmp_path, listing), fetcher=_fetcher(OK, calls)) == 1
     assert calls == [] and "urls[0].url must start with http:// or https://" in capsys.readouterr().err
+
+
+def test_links_to_refuses_a_list_instead_of_ignoring_it(tmp_path, capsys):
+    listing = _write_list(tmp_path, [_entry(OK_URL)])
+    assert _run_web_check_cli([str(tmp_path), "--links-to", "acme/handbook", "--forgejo", TS,
+                               "--urls-from", str(listing)]) == 1
+    assert "--urls-from" in capsys.readouterr().err

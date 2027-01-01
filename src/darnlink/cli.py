@@ -929,7 +929,8 @@ def _run_links_to(root: Path, args) -> int:
                                          ("--own-max", args.own_max is not None),
                                          ("--own-verifiable", args.own_verifiable),
                                          ("--default-branch", args.default_branch is not None),
-                                         ("--pending-branch", bool(args.pending_branch))) if on]
+                                         ("--pending-branch", bool(args.pending_branch)),
+                                         ("--urls-from", args.urls_from is not None)) if on]
     if online_only:
         print(f"error: --links-to never touches the network and cannot be combined with "
               f"{', '.join(online_only)}", file=sys.stderr)

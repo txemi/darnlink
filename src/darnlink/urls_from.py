@@ -29,9 +29,11 @@ ENTRY_KEYS = {
     "file": "The repository-relative path of the file that holds the URL; findings are reported against it.",
     "field": "Where in that file the URL is, in the producer's own notation (a JSON pointer, a key path, a line).",
 }
-#: A value with a line break would break the one-line report; a URL must name its scheme.
-_SINGLE_LINE = r"^[^\r\n]+$"
-_URL = r"^https?://[^\s]+$"
+#: A value with a line break would break the one-line report; a URL must name its scheme. The end is a
+#: lookahead, not `$`: with Python's `re.search` (what `jsonschema` uses) `$` also matches before a trailing
+#: newline, and the schema would accept what the run-time check rejects.
+_SINGLE_LINE = r"^[^\r\n]+(?![\s\S])"
+_URL = r"^https?://[^\s]+(?![\s\S])"
 
 
 @dataclass(frozen=True)

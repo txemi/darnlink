@@ -7,19 +7,19 @@
         "field": {
           "description": "Where in that file the URL is, in the producer's own notation (a JSON pointer, a key path, a line).",
           "minLength": 1,
-          "pattern": "^[^\\r\\n]+$",
+          "pattern": "^[^\\r\\n]+(?![\\s\\S])",
           "type": "string"
         },
         "file": {
           "description": "The repository-relative path of the file that holds the URL; findings are reported against it.",
           "minLength": 1,
-          "pattern": "^[^\\r\\n]+$",
+          "pattern": "^[^\\r\\n]+(?![\\s\\S])",
           "type": "string"
         },
         "url": {
           "description": "The web link to verify. Starts with http:// or https://.",
           "minLength": 1,
-          "pattern": "^https?://[^\\s]+$",
+          "pattern": "^https?://[^\\s]+(?![\\s\\S])",
           "type": "string"
         }
       },

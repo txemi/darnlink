@@ -1319,8 +1319,14 @@ def check_listed_urls_online(
     anchors: Dict[str, Tuple[Optional[str], List[str]]] = {}
     check_one = _link_checker(token, fetcher, owners, own, forgejo, forgejo_token, own_verifiable,
                               cache, anchors, _RemoteSchemas(fetcher))
-    return [check_one(WebLink("", e.url, None, 0, 0, report_only=True, listed_field=e.field), root / e.file, False)
-            for e in entries]
+    findings: List[WebFinding] = []
+    for e in entries:
+        fnd = check_one(WebLink("", e.url, None, 0, 0, report_only=True, listed_field=e.field), root / e.file, False)
+        if e.field not in fnd.detail:
+            # Two fields of one file may list the same URL: without the field, their findings are identical.
+            fnd = replace(fnd, detail=f"{fnd.detail} (listed by --urls-from, field {e.field})")
+        findings.append(fnd)
+    return findings
 
 
 @dataclass(frozen=True)
