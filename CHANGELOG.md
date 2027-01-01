@@ -10,7 +10,7 @@ All notable changes to darnlink are documented here. The format is based on
 
 ### Added
 
-- **`web-check --online` is much faster** (feature 031). Each distinct destination is read once per run, and up to
+- **`web-check --online` is much faster** (feature 031). A destination that answers is read once per run, and up to
   `--jobs N` `--forgejo` destinations at a time (default: `DARNLINK_WEB_JOBS`, else 4); GitHub is still read one at a
   time. Findings are reported in tree order.
 - **`web-check --cache DIR`** (default: `DARNLINK_WEB_CACHE`, else off) keeps the git objects of `--forgejo`

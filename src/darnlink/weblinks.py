@@ -830,7 +830,7 @@ def _prefetch(fetcher: "Fetcher", hrefs: Iterable[str], forgejo: Sequence[Forgej
     - Only a 200 is kept. Everything else is asked again by the serial pass, which judges it as it always has.
     - A name that stops answering here is not remembered: a loaded server times some reads out, and one such
       name marked unreachable would leave every later link unread, which does not fail the gate.
-    - After `_AHEAD_FAILURES` reads that got no answer (or 429, or 5xx) the server is left alone.
+    - After `_AHEAD_FAILURES` reads that got no answer (or 5xx), or at the first 429, reading ahead stops.
 
     GitHub destinations are not read ahead: concurrent reads invite its secondary rate limit, which answers
     403, and a 403 is read as "cannot look"."""
@@ -850,21 +850,29 @@ def _prefetch(fetcher: "Fetcher", hrefs: Iterable[str], forgejo: Sequence[Forgej
         status = result[0]
         if status == 200:
             known[job] = result
-        elif status in (-1, 429) or status >= 500:
+        elif status == 429:   # a server that limits requests: stop adding to them at once
+            failures.extend([status] * _AHEAD_FAILURES)
+        elif status == -1 or status >= 500:
             failures.append(status)
 
-    # One read of each server alone, first: it finds the names that do not resolve from here.
+    # One read of each server alone, first: it finds the names that do not resolve from here. A server with
+    # several names is probed past any cache, because only the fetcher's own read remembers a dead one.
     first = {job[0].forge: job for job in reversed(list(wanted))}
-    for job in first.values():
-        keep(job, fetcher(*job))
+    for forge, job in first.items():
+        probe = getattr(fetcher, "plain", fetcher) if len(forge.bases) > 1 else fetcher
+        keep(job, probe(*job))
     dead = frozenset(_forgejo_unreachable)
 
     def ahead(job) -> None:
+        nonlocal dead
         if len(failures) >= _AHEAD_FAILURES:
             return
         _ahead.unreachable = set(dead)
         try:
-            keep(job, fetcher(*job))
+            result = fetcher(*job)
+            keep(job, result)
+            if result[0] != -1:   # another name answered: the silent ones are the problem, not the load
+                dead = dead | _ahead.unreachable
         finally:
             _ahead.unreachable = None
 

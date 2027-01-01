@@ -796,12 +796,13 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
         from .forgejo_objects import ForgejoObjects, ObjectStore
         try:
             store = ObjectStore(Path(cache_dir).expanduser())
-        except OSError as e:
+        except (OSError, RuntimeError) as e:   # RuntimeError: an unknown `~user`
             print(f"  note: cache `{cache_dir}` cannot be used ({e}): every destination is read from the "
                   "forge", file=sys.stderr)
         else:
             objects, plain = ForgejoObjects(store), fetcher
             fetcher = lambda gu, tok: objects.read(gu, tok) or plain(gu, tok)
+            fetcher.plain = plain   # reading ahead probes a server with several names through this
     if listed is not None:
         # Feature 030: the listed URLs replace the walk; report-only, so `edits` stays empty.
         from .weblinks import check_listed_urls_online

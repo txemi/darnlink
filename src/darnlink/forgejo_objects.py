@@ -135,7 +135,7 @@ class ForgejoObjects:
         self._api = api or _api_once
         self._sleep = sleep or time.sleep
         self._once = w.Once()
-        #: Requests of THESE routes that got no answer, per name. Never added to the fetcher's set of
+        #: Requests of THESE routes that got no answer or were rate limited, per name. Never added to the fetcher's set of
         #: unreachable names: a slow tree listing must not leave every later link unread.
         self._unanswered: Counter = Counter()
 
@@ -153,6 +153,8 @@ class ForgejoObjects:
             status, body = w._with_retries(ask, w._default_attempts(), self._sleep)
             if status == 0:
                 return (404, None)
+            if status == 429:   # rate limited: after a few of these the routes are left alone too
+                self._unanswered[base] += 1
             if status != -1:
                 return (status, body)
             self._unanswered[base] += 1

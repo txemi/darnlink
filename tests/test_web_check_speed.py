@@ -306,7 +306,7 @@ def test_the_cache_changes_no_finding_even_when_its_routes_fail(forge, tmp_path,
     _linked_tree(tmp_path / "tree")
     monkeypatch.setattr(wl, "_fetch_once", forge.raw)
     monkeypatch.setattr(wl, "_forgejo_repo_accessible", _Probe())
-    monkeypatch.setattr(wl.time, "sleep", lambda s: None)
+    monkeypatch.setitem(wl.default_fetcher.__kwdefaults__, "sleep", lambda s: None)
 
     def api(server, base, route, token):
         return (-1, None) if failing and failing in route else forge.api(server, base, route, token)
@@ -378,7 +378,7 @@ def test_reading_ahead_cannot_change_a_verdict(tmp_path, monkeypatch, failing):
 
     monkeypatch.setattr(wl, "_fetch_once", fetch_once)
     monkeypatch.setattr(wl, "_forgejo_repo_accessible", _Probe())
-    monkeypatch.setattr(wl.time, "sleep", lambda s: None)
+    monkeypatch.setitem(wl.default_fetcher.__kwdefaults__, "sleep", lambda s: None)
     wl._forgejo_unreachable.clear()
 
     def run(jobs):
@@ -394,6 +394,80 @@ def test_reading_ahead_cannot_change_a_verdict(tmp_path, monkeypatch, failing):
         assert len(set(ahead)) <= wl._AHEAD_FAILURES + 4      # the server is then left alone
     else:
         assert len(set(ahead)) >= 59                          # one slow read costs only itself
+
+
+def test_a_dead_first_name_is_learned_although_the_cache_answers_the_first_read(forge, tmp_path, monkeypatch):
+    dead, live = "https://dead.example.test", HOST
+    tree = tmp_path / "tree"
+    _w(tree / "p.md", f"[a]({dead}/acme/handbook/src/branch/main/docs/a.md)\n" + "".join(
+        f"[t{i}]({dead}/acme/handbook/src/tag/v1/docs/{i}.md)\n" for i in range(40)))
+    asked = []
+
+    def fetch_once(gu, token, base=None):
+        asked.append(base)
+        return (-1, None) if base == dead else (200, "# x\n")
+
+    monkeypatch.setattr(wl, "_fetch_once", fetch_once)
+    monkeypatch.setattr(wl, "_forgejo_repo_accessible", _Probe())
+    monkeypatch.setitem(wl.default_fetcher.__kwdefaults__, "sleep", lambda s: None)
+    monkeypatch.setattr(fo, "_api_once", lambda s, base, route, tok:
+                        (-1, None) if base == dead else forge.api(s, base, route, tok))
+    monkeypatch.setenv("FORGEJO_TOKEN", "t")
+    assert _run_web_check_cli([str(tree), "--online", "--forgejo", f"{dead},{live}", "--jobs", "4",
+                               "--cache", str(tmp_path / "cache")]) == 0
+    assert asked.count(dead) == 3     # the three attempts of one read
+
+
+def test_a_name_that_dies_while_reading_ahead_is_left_out_by_the_later_reads(tmp_path, monkeypatch):
+    first, second = "https://flaky.example.test", HOST
+    _w(tmp_path / "p.md", "".join(f"[f{i}]({first}/acme/handbook/src/branch/main/docs/{i}.md)\n" for i in range(40)))
+    asked = []
+
+    def fetch_once(gu, token, base=None):
+        if threading.current_thread() is not threading.main_thread():
+            asked.append(base)
+        elif base == first:
+            return (200, "# x\n")   # alive when probed
+        return (-1, None) if base == first else (404, None)
+
+    monkeypatch.setattr(wl, "_fetch_once", fetch_once)
+    monkeypatch.setattr(wl, "_forgejo_repo_accessible", _Probe())
+    monkeypatch.setitem(wl.default_fetcher.__kwdefaults__, "sleep", lambda s: None)
+    servers = parse_forgejo_servers([f"{first},{second}"])
+    known = wl._prefetch(wl.default_fetcher, [f"{first}/acme/handbook/src/branch/main/docs/{i}.md" for i in range(40)],
+                         servers, "t", 4)
+    assert len(known) == 1          # only the probe answered 200
+    assert asked.count(first) <= 3 * 4 * 2      # the reads in flight, not all thirty-nine
+
+
+def test_reading_ahead_stops_at_the_first_rate_limit(tmp_path, monkeypatch):
+    _w(tmp_path / "p.md", "".join(f"[f{i}]({BASE}/docs/{i}.md)\n" for i in range(60)))
+    ahead = []
+
+    def fetcher(gu, token):
+        if threading.current_thread() is not threading.main_thread():
+            ahead.append(gu.path)
+            return (429, None)
+        return (200, "# x\n")
+
+    check_web_links_online(tmp_path, None, fetcher, forgejo=SERVER, jobs=4)
+    assert 1 <= len(ahead) <= 4     # those already in flight, and no more
+
+
+def test_the_cache_routes_are_left_alone_once_rate_limited(forge, tmp_path):
+    forge.status = 429
+    reader = _reader(forge, tmp_path / "cache")
+    for i in range(10):   # ten repositories: one destination's failed head is remembered and asks once
+        gu = parse_github_url(f"{HOST}/acme/repo{i}/src/branch/main/docs/a.md", SERVER)
+        assert reader.read(gu, "t") is None
+    assert len(forge.calls) <= 3 * wl._default_attempts()
+
+
+def test_a_cache_of_an_unknown_user_never_fails_the_run(tmp_path, capsys):
+    _w(tmp_path / "p.md", f"[a]({BASE}/docs/a.md)\n")
+    rc = _run_web_check_cli([str(tmp_path), "--online", "--forgejo", HOST, "--cache", "~no-such-user-x/c"],
+                            fetcher=lambda gu, t: (200, "# x\n"))
+    assert rc == 0 and "cannot be used" in capsys.readouterr().err
 
 
 class _Probe:

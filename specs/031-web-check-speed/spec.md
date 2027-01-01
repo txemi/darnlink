@@ -20,15 +20,17 @@ served about six times faster than one at a time.
 The maintainer runs the same command as before and gets the same findings, in the same order, much sooner.
 
 **Independent Test**: with a fake fetcher, a tree whose links repeat a destination (also with different fragments)
-causes one call per distinct destination, whatever `--jobs` is, and the findings with `--jobs 8` equal those with
+causes one call per distinct destination that answers, whatever `--jobs` is (one that does not answer 200 when
+read ahead is asked again), and the findings with `--jobs 8` equal those with
 `--jobs 1`.
 
 ### User Story 2 - A later run does not download what has not changed (Priority: P1)
 
 CI keeps a directory between builds and passes it as `--cache`. The next run asks the forge only for what moved.
 
-**Independent Test**: two runs against the same repository state with one cache directory: the second one asks for the
-branch head and the root listing of each ref, and for no subtree and no blob. After a commit that changes one linked
+**Independent Test**: two runs against the same repository state with one cache directory: the second one asks for each ref's
+tag name, branch head and root listing, and for no subtree and no blob (plus, with `--jobs` above 1, one raw read
+per server declared under several names). After a commit that changes one linked
 file, the third run asks additionally for the changed directories and that one blob, and reports the new content.
 
 ## Requirements *(mandatory)*
@@ -38,7 +40,10 @@ file, the third run asks additionally for the changed directories and that one b
   limit, whose 403 reads as "cannot look" and does not fail. Classification stays serial and in tree order.
 - **FR-001a** Concurrency cannot change a verdict. Only a 200 read ahead is kept; anything else is asked again by
   the serial pass. A server name that does not answer a concurrent read is not marked unreachable for the run.
-  After ten reads with no answer (or 429, or 5xx) the rest are left to the serial pass.
+  After ten reads with no answer (or 5xx), or at the first 429, the rest are left to the serial pass. A name that
+  stayed silent while another name answered (whatever it answered) is skipped by the later concurrent reads. A server that limits how
+  many requests it accepts is the exception to this requirement: `--jobs` and `--cache` send it more of them.
+  The cache stops using a name after three unanswered or rate-limited requests.
 - **FR-002** A destination is read once per run, keyed on what is fetched (owner, repo, ref, path, forge, token),
   not on the link text. One that
   did not answer 200 when read ahead is read a second time, by the serial pass (FR-001a).
