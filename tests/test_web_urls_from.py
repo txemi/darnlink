@@ -133,7 +133,16 @@ def test_each_entry_is_judged_like_a_markdown_link_and_reported_against_its_file
         ("web_ok", tmp_path / "data/a.yaml"), ("web_not_found", tmp_path / "data/b.yaml"),
         ("web_unverifiable", tmp_path / "data/c.yaml")]
     assert all("--urls-from" in f.detail for f in findings)
-    assert ["/a" in findings[0].detail, "/b" in findings[1].detail, "/c" in findings[2].detail] == [True] * 3
+    assert ["(field /a)" in findings[0].detail, "(field /b)" in findings[1].detail,
+            "(field /c)" in findings[2].detail] == [True] * 3
+
+
+def test_two_fields_listing_one_missing_url_give_distinct_findings(tmp_path):
+    """A short field is a substring of most details (`4` in `404s`): the whole marker is what is tested."""
+    entries = [ListedUrl(MISSING_URL, "a.yaml", "4"), ListedUrl(MISSING_URL, "a.yaml", "40")]
+    one, two = check_listed_urls_online(tmp_path, entries, fetcher=_fetcher(OK), forgejo=SERVER, forgejo_token="fj")
+    assert (one.kind, two.kind) == ("web_not_found", "web_not_found")
+    assert "(field 4)" in one.detail and "(field 40)" in two.detail and one.detail != two.detail
 
 
 def test_a_listed_url_is_never_anchored_even_without_a_uuid_in_its_destination(tmp_path):
@@ -199,3 +208,9 @@ def test_links_to_refuses_a_list_instead_of_ignoring_it(tmp_path, capsys):
     assert _run_web_check_cli([str(tmp_path), "--links-to", "acme/handbook", "--forgejo", TS,
                                "--urls-from", str(listing)]) == 1
     assert "--urls-from" in capsys.readouterr().err
+
+
+def test_own_max_is_refused_with_a_list(tmp_path, capsys):
+    listing = _write_list(tmp_path, [_entry(OK_URL)])
+    assert _run_web_check_cli(_args(tmp_path, listing, "--own", "acme", "--own-max", "5"), fetcher=_fetcher(OK)) == 1
+    assert "--own-max cannot be combined with --urls-from" in capsys.readouterr().err

@@ -61,7 +61,8 @@ makes `web-check` exit 1 (usage) before any network call. The message names the 
   `web_unverifiable`, as today: reported, not failing.
 - **FR-005**: Exit codes are unchanged: 4 on `web_not_found` (or `web_own_unverifiable` under `--own-verifiable`;
   a listed entry expects no uuid, so it is never `web_mismatch`), 0 otherwise. Every finding's detail names the
-  entry's field. `--json` reports the findings with the same fields, plus
+  entry's field as `(field X)`. `--own-max` is refused with a list (exit 1): a listed entry is never
+  `web_own_no_uuid`, so the budget would always read as unused. `--json` reports the findings with the same fields, plus
   `"urls_from": <path>` and `"listed": <number of entries>`.
 - **FR-006**: No host of any real deployment appears in the code, the schema, the tests or the docs of this
   feature: the tests use `forge.example.test`.

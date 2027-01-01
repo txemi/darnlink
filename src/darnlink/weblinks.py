@@ -35,7 +35,10 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Optional, Sequence, Tuple
+
+if TYPE_CHECKING:
+    from .urls_from import ListedUrl
 
 from .frontmatter_index import read_frontmatter_uuid
 from .paths import DIR_ANCHOR, names_md, resolved
@@ -1322,9 +1325,11 @@ def check_listed_urls_online(
     findings: List[WebFinding] = []
     for e in entries:
         fnd = check_one(WebLink("", e.url, None, 0, 0, report_only=True, listed_field=e.field), root / e.file, False)
-        if e.field not in fnd.detail:
+        marker = f"(field {e.field})"
+        if marker not in fnd.detail:
             # Two fields of one file may list the same URL: without the field, their findings are identical.
-            fnd = replace(fnd, detail=f"{fnd.detail} (listed by --urls-from, field {e.field})")
+            # The whole marker is tested, not the bare field: a field such as `4` is a substring of most details.
+            fnd = replace(fnd, detail=f"{fnd.detail}; listed by --urls-from {marker}")
         findings.append(fnd)
     return findings
 

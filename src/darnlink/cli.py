@@ -632,6 +632,10 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
             print("error: --urls-from requires --online (verifying a listed URL means fetching it)",
                   file=sys.stderr)
             return 1
+        if args.own_max is not None:
+            print("error: --own-max cannot be combined with --urls-from: a listed URL is report-only, so it is "
+                  "never web_own_no_uuid and the budget would always read as unused", file=sys.stderr)
+            return 1
         from .urls_from import load_urls_from
         listed, problems = load_urls_from(Path(args.urls_from))
         if problems:
