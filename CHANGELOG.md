@@ -6,6 +6,8 @@ All notable changes to darnlink are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.48.0] — 2027-01-01
+
 ### Added
 
 - **`web-check --online --urls-from FILE`: verify a given list of web links** (feature 030). For URLs that live
@@ -17,7 +19,9 @@ All notable changes to darnlink are documented here. The format is based on
   `--own-verifiable` and pending-branch rules as a Markdown link, and is reported against its `file`. It is
   report-only: never `web_anchor`, never written. A missing destination is `web_not_found` (exit 4). A URL that is
   not a recognised file URL (a pull request) is `web_unverifiable`, reported, not failing. An invalid list exits 1
-  before any network call. `--json` adds `urls_from` and `listed`.
+  before any network call. `--json` adds `urls_from` and `listed`. Known limit: the schema's patterns and the
+  run-time check agree under Python's `re` (what `jsonschema` uses); an ECMA-262 validator such as ajv reads `\s`
+  differently, so a URL carrying U+0085, U+001C-U+001F or U+FEFF may be judged differently there.
 
 ## [0.47.0] — 2026-12-31
 
@@ -1855,7 +1859,8 @@ First public release.
 - Ships a [pre-commit](https://pre-commit.com/) hook (`darnlink`, `darnlink-repair`).
 - Format specification: [FORMAT.md](FORMAT.md) <!-- uuid: 9052d864-2a45-4ed4-8725-d8a394e7a7ef -->.
 
-[Unreleased]: https://github.com/txemi/darnlink/compare/v0.47.0...HEAD
+[Unreleased]: https://github.com/txemi/darnlink/compare/v0.48.0...HEAD
+[0.48.0]: https://github.com/txemi/darnlink/compare/v0.47.0...v0.48.0
 [0.47.0]: https://github.com/txemi/darnlink/compare/v0.46.0...v0.47.0
 [0.46.0]: https://github.com/txemi/darnlink/compare/v0.45.0...v0.46.0
 [0.45.0]: https://github.com/txemi/darnlink/compare/v0.44.0...v0.45.0
