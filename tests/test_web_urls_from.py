@@ -216,3 +216,29 @@ def test_own_max_is_refused_with_a_list(tmp_path, capsys):
     listing = _write_list(tmp_path, [_entry(OK_URL)])
     assert _run_web_check_cli(_args(tmp_path, listing, "--own", "acme", "--own-max", "5"), fetcher=_fetcher(OK)) == 1
     assert "--own-max cannot be combined with --urls-from" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("file", ["/etc/passwd", "\\srv\\share\\a.yaml", "C:/a.yaml", "C:a.yaml", "..", "../a.yaml",
+                                  "data/../../a.yaml", "data\\..\\a.yaml", "data/..",
+                                  "1:x", "\u00e9:x", "::x", "\u2028:x"])
+def test_a_file_outside_the_repository_is_rejected_by_code_and_schema(file):
+    jsonschema = pytest.importorskip("jsonschema")
+    doc = {"urls": [_entry(OK_URL, file=file)]}
+    assert urls_from_problems(doc)
+    assert not jsonschema.Draft202012Validator(urls_from_schema()).is_valid(doc)
+
+
+@pytest.mark.parametrize("file", ["a.yaml", "data/a.yaml", "data/a..b.yaml", "..hidden/a.yaml", "data/.../a.yaml"])
+def test_a_relative_file_is_accepted_by_code_and_schema(file):
+    jsonschema = pytest.importorskip("jsonschema")
+    doc = {"urls": [_entry(OK_URL, file=file)]}
+    assert urls_from_problems(doc) == []
+    assert jsonschema.Draft202012Validator(urls_from_schema()).is_valid(doc)
+
+
+@pytest.mark.parametrize("flags", [["--exclude", "vendor"], ["--ignore-block", "toc"], ["--include-mermaid"]])
+def test_walk_options_are_refused_with_a_list(tmp_path, capsys, flags):
+    listed = _write_list(tmp_path, [_entry(OK_URL)])
+    assert _run_web_check_cli([str(tmp_path), "--online", "--urls-from", str(listed), *flags]) == 1
+    assert f"{flags[0]} cannot be combined with --urls-from" in capsys.readouterr().err
+
