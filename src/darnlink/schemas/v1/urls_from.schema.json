@@ -11,9 +11,9 @@
           "type": "string"
         },
         "file": {
-          "description": "The repository-relative path of the file that holds the URL; findings are reported against it.",
+          "description": "The repository-relative path (no `..`) of the file that holds the URL; findings are reported against it.",
           "minLength": 1,
-          "pattern": "^[^\\r\\n]+(?![\\s\\S])",
+          "pattern": "^(?![/\\\\]|.:)(?!(?:[^\\r\\n]*[/\\\\])?\\.\\.(?:[/\\\\]|(?![\\s\\S])))[^\\r\\n]+(?![\\s\\S])",
           "type": "string"
         },
         "url": {

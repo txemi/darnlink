@@ -51,7 +51,7 @@ makes `web-check` exit 1 (usage) before any network call. The message names the 
   `darnlink/urls_from.py`, which also validates a file at run time without a JSON Schema validator, so the two
   cannot disagree. The document is a closed object: optional `$schema` (string), required `urls` (array). Each entry
   is a closed object with three required, non-empty, single-line strings: `url` (starting with `http://` or
-  `https://`), `file` (the repository-relative path that holds the URL) and `field` (where in that file, in the
+  `https://`), `file` (the repository-relative path that holds the URL: not absolute, no drive, no `..` segment) and `field` (where in that file, in the
   producer's own notation).
 - **FR-003**: Each entry is checked like a Markdown web link: the same `parse_github_url`, fetcher, per-URL cache,
   token choice (`--forgejo` servers get `$FORGEJO_TOKEN`), `--own`/`--own-verifiable` and pending-branch rules. An

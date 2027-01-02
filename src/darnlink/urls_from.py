@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Tuple
 
 SCHEMA_VERSION = "v1"
@@ -26,7 +26,7 @@ DRAFT = "https://json-schema.org/draft/2020-12/schema"
 #: The three keys of an entry, each a required, non-empty, single-line string.
 ENTRY_KEYS = {
     "url": "The web link to verify. Starts with http:// or https://.",
-    "file": "The repository-relative path of the file that holds the URL; findings are reported against it.",
+    "file": "The repository-relative path (no `..`) of the file that holds the URL; findings are reported against it.",
     "field": "Where in that file the URL is, in the producer's own notation (a JSON pointer, a key path, a line).",
 }
 #: A value with a line break would break the one-line report; a URL must name its scheme. The end is a
@@ -34,6 +34,10 @@ ENTRY_KEYS = {
 #: newline, and the schema would accept what the run-time check rejects.
 _SINGLE_LINE = r"^[^\r\n]+(?![\s\S])"
 _URL = r"^https?://[^\s]+(?![\s\S])"
+#: `file` stays inside the repository: no leading separator, no drive, no `..` segment. Both separators count on
+#: every platform, as `PureWindowsPath` reads them in the run-time check.
+_RELATIVE_FILE = r"^(?![/\\]|.:)(?!(?:[^\r\n]*[/\\])?\.\.(?:[/\\]|(?![\s\S])))[^\r\n]+(?![\s\S])"
+_PATTERNS = {"url": _URL, "file": _RELATIVE_FILE, "field": _SINGLE_LINE}
 
 
 @dataclass(frozen=True)
@@ -46,7 +50,7 @@ class ListedUrl:
 def urls_from_schema() -> Dict[str, Any]:
     """The JSON Schema of a `--urls-from` file. Deterministic: dumped with sort_keys."""
     entry_props = {key: {"description": description, "type": "string", "minLength": 1,
-                         "pattern": _URL if key == "url" else _SINGLE_LINE}
+                         "pattern": _PATTERNS[key]}
                    for key, description in ENTRY_KEYS.items()}
     return {
         "$schema": DRAFT,
@@ -88,6 +92,10 @@ def _value_problem(key: str, value: Any) -> str:
         return "must be a non-empty string"
     if "\n" in value or "\r" in value:
         return "must be a single line"
+    if key == "file":
+        path = PureWindowsPath(value)  # reads both separators, and knows drives and roots
+        if path.anchor or ".." in path.parts:
+            return "must be a path relative to the repository, without '..'"
     if key == "url":
         scheme = next((s for s in ("http://", "https://") if value.startswith(s)), None)
         if scheme is None:
