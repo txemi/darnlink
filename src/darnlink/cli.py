@@ -645,6 +645,7 @@ def _run_web_check_cli(argv: List[str], fetcher=None) -> int:
                   "never web_own_no_uuid and the budget would always read as unused", file=sys.stderr)
             return 1
         walk_only = [flag for flag, on in (("--exclude", bool(args.exclude)),
+                                           ("--ignore-block", bool(args.ignore_block)),
                                            ("--include-mermaid", args.include_mermaid)) if on]
         if walk_only:
             print(f"error: {', '.join(walk_only)} cannot be combined with --urls-from: they choose what the tree "

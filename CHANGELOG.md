@@ -10,8 +10,8 @@ All notable changes to darnlink are documented here. The format is based on
 
 - **`web-check --urls-from`** now rejects a list whose `file` is not a path relative to the repository (absolute, with
   a drive, or with a `..` segment), as the format always documented; the JSON Schema says the same.
-- **`web-check --urls-from`** now refuses `--exclude` and `--include-mermaid` (exit 1) instead of ignoring them: both
-  choose what the tree walk reads, and a list run walks nothing.
+- **`web-check --urls-from`** now refuses `--exclude`, `--ignore-block` and `--include-mermaid` (exit 1) instead of
+  ignoring them: they choose what the tree walk reads, and a list run walks nothing.
 
 ## [0.49.0] — 2027-01-01
 
